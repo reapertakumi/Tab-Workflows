@@ -68,7 +68,7 @@ function scCanon(x) {
 function sameSyncContent(a, b) {
   if (!a || !b) return false;
   const pick = d => ({ w: d.workflows || {}, l: d.looseTabs || [], t: d.tombstones || {},
-                       s: d.settings || null, sa: d.settingsAt || 0, dv: d.devices || null, n: d.notes ? d.notes.version : null });
+                       s: d.settings || null, sa: d.settingsAt || 0, dv: d.devices || null, ly: d.layout || null, n: d.notes ? d.notes.version : null });
   return scCanon(pick(a)) === scCanon(pick(b));
 }
 

@@ -98,7 +98,7 @@ function highlight(text, q) {
 const isActive = wf => openWorkflowIds(state).has(wf.id);       // open in a browser window
 const isFocused = wf => wf.id === state.activeWorkflowId;         // the one you're in
 const isLive = wf => isActive(wf) && wf.autosave !== false && settings.autosaveEnabled;
-const sortedWorkflows = () => Object.values(state.workflows).sort((a, b) => a.createdAt - b.createdAt);
+const sortedWorkflows = () => Object.values(state.workflows).sort(workflowOrder);
 
 function download(filename, data) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
@@ -351,6 +351,16 @@ function cardMenu(anchor, wf) {
       } },
     { icon: "save", label: wf.autosave !== false ? "Turn autosave off" : "Turn autosave on",
       action: () => send("setAutosave", { id: wf.id, value: wf.autosave === false }) },
+    // Only with Settings → "Keep pinned tabs open": this workflow neither gets nor shares pinned tabs.
+    settings.keepPinnedTabs ? { icon: "pin", label: wf.noPins ? "Share pinned tabs again" : "Leave out pinned tabs",
+      action: async () => {
+        const r = await send("setNoPins", { id: wf.id, value: !wf.noPins });
+        if (!r.ok) return toast("Couldn’t change it: " + r.error);
+        toast(wf.noPins ? `“${wf.name}” gets and shares pinned tabs again`
+          : `“${wf.name}” keeps its own pinned tabs – pinned tabs from other workflows stay out`);
+      } } : null,
+    { icon: "eye", label: wf.hidden ? "Show in popup" : "Hide from popup",
+      action: () => send("editWorkflow", { id: wf.id, hidden: !wf.hidden }) },
     { icon: "download", label: "Download workflow", action: () => exportOne(wf) },
     "sep",
     { icon: "close", label: live ? "Close all tabs" : "Remove all tabs", danger: true, action: async () => {
@@ -778,7 +788,7 @@ function tabMenu(e, wf, wi, ti, t) {
     { icon: "pin", label: t.pinned ? "Unpin tab" : "Pin tab", action: async () => {
         await send("setTabPinned", { id: wf.id, win: wi, idx: ti, pinned: !t.pinned });
         toast(t.pinned ? "Unpinned the tab"
-          : settings.keepPinnedTabs ? "Pinned – it now stays open in every workflow" : "Pinned the tab", undoAction);
+          : settings.keepPinnedTabs && !wf.noPins ? "Pinned – it now stays open in every workflow" : "Pinned the tab", undoAction);
       } },
     { icon: picked ? "close" : "check", label: picked ? "Deselect" : "Select", hint: "Ctrl+click", action: () => toggleTabSelected(wf, wi, ti, false) },
     n ? { icon: "close", label: "Deselect all", hint: "Esc", action: clearSelection } : null,
@@ -919,23 +929,43 @@ function renderRow(wf, wi, ti, t, hidden, q) {
 }
 
 // Collapse / expand: the card's height glides to its new size and the tabs fade, instead of jumping.
+// Canvas: a workflow that opens moves the ones under it further down instead of covering them.
+function makeRoomBelow(card, height) {
+  if (settings.display !== "canvas") return;
+  const p = canvas.pos[card.dataset.id];
+  if (!p) return;
+  const below = otherCards(card).filter(o => o.y >= p.y);
+  pushNeighbours({ x: p.x, y: p.y, w: card.offsetWidth, h: height }, below, "s");
+  saveCanvas(true);
+}
+
+// Returns the height the card ends up with.
 function animateCollapse(card, shut) {
   const from = card.offsetHeight;                  // mid-animation this is the animated height
   if (card._fold) { card._fold.cancel(); card._fold = null; }
   card.classList.toggle("collapsed", shut);
   const to = card.offsetHeight;
-  if (from === to || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (from === to || matchMedia("(prefers-reduced-motion: reduce)").matches) return to;
   card.classList.add("folding");                   // keeps the tabs on screen while it closes
   const ease = "cubic-bezier(.2,.8,.2,1)";
   const anim = card.animate([{ height: from + "px" }, { height: to + "px" }], { duration: 280, easing: ease });
-  card.querySelectorAll(":scope > .card-body, :scope > .card-foot").forEach(b =>
-    b.animate([{ opacity: shut ? 1 : 0, transform: shut ? "none" : "translateY(-6px)" },
-               { opacity: shut ? 0 : 1, transform: shut ? "translateY(-6px)" : "none" }],
-              { duration: shut ? 180 : 280, easing: ease }));
+  // Opening only reveals the tabs: fading or sliding text gets re-drawn at the end and visibly jumps.
+  if (shut) card.querySelectorAll(":scope > .card-body, :scope > .card-foot").forEach(b =>
+    b.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, easing: ease }));
   card._fold = anim;
   const done = () => { if (card._fold === anim) { card._fold = null; card.classList.remove("folding"); } };
   anim.onfinish = done;
   anim.oncancel = () => card.classList.remove("folding");
+  return to;
+}
+
+// A pinned tab kept out of copying stays in the window it's in: it isn't copied into workflows / windows
+// you open or onto your other browsers.
+async function setPinNoCopy(url, on) {
+  const list = (settings.pinnedNoCopy || []).filter(u => u !== url);
+  if (on) list.push(url);
+  await setSetting("pinnedNoCopy", list);
+  toast(on ? "This pinned tab won’t be copied to other workflows" : "This pinned tab is copied to other workflows again");
 }
 
 // "Keep pinned tabs open": the pinned tabs aren't saved in any workflow but stay open in all of them,
@@ -946,7 +976,9 @@ function sharedPinsBlock(q) {
   if (!pins.length) return null;
   const rows = pins.map(p => {
     const label = p.title || p.url;
-    const row = el("li", { className: "tab-row shared-pin", title: `${label}\n${p.url}\nPinned – stays open in every workflow` }, [
+    const noCopy = (settings.pinnedNoCopy || []).includes(p.url);
+    const row = el("li", { className: "tab-row shared-pin" + (noCopy ? " no-copy" : ""),
+      title: `${label}\n${p.url}\n${noCopy ? "Pinned – not copied to other workflows" : "Pinned – stays open in every workflow"}` }, [
       el("span", { className: "fav-slot" }, [favicon(p.url, p.favIconUrl)]),
       el("div", { className: "tab-text" }, [
         el("span", { className: "tab-title" }, [highlight(label, q)]),
@@ -973,6 +1005,8 @@ function sharedPinsBlock(q) {
             try { await navigator.clipboard.writeText(p.url); toast("Copied the link"); } catch (_) { toast("Couldn’t access the clipboard"); }
           } },
         "sep",
+        { icon: noCopy ? "copy" : "minus", label: noCopy ? "Copy to other workflows again" : "Don’t copy to other workflows",
+          action: () => setPinNoCopy(p.url, !noCopy) },
         { icon: "pin", label: "Unpin tab", action: () => { send("unpinShared", { url: p.url }); toast("Unpinned – it’s now a tab of the workflow you’re in"); } },
         { icon: "close", label: "Close tab", danger: true, action: () => send("closeShared", { url: p.url }) }
       ]);
@@ -1004,7 +1038,10 @@ function renderCard(wf, i) {
     el("span", { textContent: "· " + timeAgo(wf.savedAt) }),
     active ? el("span", { className: "chip" + (live ? " live" : ""), textContent: live ? "OPEN · LIVE" : "OPEN",
       title: live ? "Changes here also change your open tabs" : "Autosave is off for this workflow" }) : null,
-    wf.autosave === false ? el("span", { className: "chip", textContent: "MANUAL", title: "Autosave off" }) : null
+    wf.autosave === false ? el("span", { className: "chip", textContent: "MANUAL", title: "Autosave off" }) : null,
+    wf.hidden ? el("span", { className: "chip", textContent: "HIDDEN", title: "Hidden from the popup – More → Show in popup" }) : null,
+    wf.noPins && settings.keepPinnedTabs ? el("span", { className: "chip", textContent: "OWN PINS",
+      title: "Leaves out pinned tabs: keeps its own pinned tabs, and pinned tabs from other workflows stay out" }) : null
   ]);
 
   const collapseBtn = el("button", { className: "iconbtn flat collapse", title: isCollapsed ? "Expand" : "Collapse", html: svgIcon("chevron", 16),
@@ -1012,8 +1049,10 @@ function renderCard(wf, i) {
       const shut = !collapsed.has(wf.id);
       shut ? collapsed.add(wf.id) : collapsed.delete(wf.id);
       writeLocal("tm-collapsed", [...collapsed]);
+      chrome.storage.local.set({ collapsed: [...collapsed], layoutAt: Date.now() });
       collapseBtn.title = shut ? "Expand" : "Collapse";
-      animateCollapse(card, shut);
+      const height = animateCollapse(card, shut);
+      if (!shut) makeRoomBelow(card, height);
     } } });
 
   const head = loose ? el("div", { className: "card-head" }, [
@@ -1055,7 +1094,7 @@ function renderCard(wf, i) {
 
   let matches = 0;
   const body = el("div", { className: "card-body" });
-  if (!loose) { const pins = sharedPinsBlock(q); if (pins) body.append(pins); }
+  if (!loose && !wf.noPins) { const pins = sharedPinsBlock(q); if (pins) body.append(pins); }
   windows.forEach((w, wi) => {
     if (windows.length > 1) body.append(el("div", { className: "win-label", textContent: `Window ${wi + 1}` }));
     const ul = el("ul", { className: "tab-list" + (w.tabs.length ? "" : " empty-list"), "data-id": wf.id, "data-win": wi });
@@ -1123,6 +1162,10 @@ function renderBoard() {
   pruneSelection();
   renderSelBar();
   const board = $("board");
+  // Redrawing (ticking a tab, a title changing…) must not lose where you had scrolled to.
+  const scrolls = new Map([...board.querySelectorAll(".card")]
+    .map(c => [c.dataset.id, c.querySelector(".card-body").scrollTop]).filter(([, y]) => y));
+  const pageX = window.scrollX, pageY = window.scrollY;
   board.innerHTML = "";
   board.removeAttribute("style");
   board.classList.toggle("animate", firstRender);
@@ -1138,6 +1181,10 @@ function renderBoard() {
     board.append(canvasControls());
     applyView();
   } else { applyBoardZoom(); applyBoardWidth(); }
+  for (const c of board.querySelectorAll(".card")) {
+    if (scrolls.has(c.dataset.id)) c.querySelector(".card-body").scrollTop = scrolls.get(c.dataset.id);
+  }
+  if (!canvasMode) window.scrollTo(pageX, pageY);
   const q = query.trim();
   const visible = board.querySelectorAll(".card:not(.hidden)").length;
   // The line under the toolbar is only used for search results now; tips live behind the ? button.
@@ -1247,7 +1294,8 @@ async function settingsPageContent(id, section) {
       section("Workflows page", [
         row("Layout", "Board: columns that resize with the window. List: one column. Canvas: drag workflows anywhere on an endless canvas.", segText("display", [["board", "Board"], ["list", "List"], ["canvas", "Canvas"]])),
         row("Tab display", "Compact: one line per tab. Comfortable: title and website. Detailed: title, full link and position. Icons: a grid of site icons (hover for the name).",
-          segText("density", [["compact", "Compact"], ["comfortable", "Comfortable"], ["detailed", "Detailed"], ["icons", "Icons"]]))
+          segText("density", [["compact", "Compact"], ["comfortable", "Comfortable"], ["detailed", "Detailed"], ["icons", "Icons"]])),
+        row("Sync layout", "With sync on: share collapsed workflows, canvas positions and sizes, and column width with your other browsers.", switchCtl("syncLayout"))
       ]),
       section("Motion", [
         row("Reduce motion", "Turn off animations, sliding highlights and page transitions here and in the popup. Your system’s “reduce motion” setting is always respected too.", switchCtl("reduceMotion"))
@@ -1334,10 +1382,13 @@ async function settingsPageContent(id, section) {
       row("Welcome screen", "The short introduction shown after installing.", el("button", { className: "btn sm", textContent: "Show", on: { click: () => showWelcome() } }))
     ]),
     section("Keyboard", [
-      el("div", { className: "set-row muted", textContent: "These shortcuts only work in the Session Manager – except Alt Shift D, which works in every tab. Click a shortcut, then press the new keys (Esc cancels)." }),
+      el("div", { className: "set-row muted", textContent: "These shortcuts only work in the Session Manager – except the browser ones below, which work in every tab. Click a shortcut, then press the new keys (Esc cancels)." }),
       ...HOTKEY_ACTIONS.map(([id, what]) => row(what, null, hotkeyCap(id))),
       row("Insert a divider tab (in any tab)", "Set by the browser, so it’s changed on the browser’s shortcuts page.",
         el("div", { className: "row-btns" }, [el("kbd", { className: "keycap", textContent: await browserShortcut("insert-divider") || "Not set" }),
+          el("button", { className: "btn sm", textContent: "Change", on: { click: () => chrome.tabs.create({ url: "chrome://extensions/shortcuts" }) } })])),
+      row("Command palette on any website", "Opens the command palette in the middle of the page you’re on: search your tabs, switch workflows and run every command. Set by the browser, so it’s changed on the browser’s shortcuts page.",
+        el("div", { className: "row-btns" }, [el("kbd", { className: "keycap", textContent: await browserShortcut("open-palette") || "Not set" }),
           el("button", { className: "btn sm", textContent: "Change", on: { click: () => chrome.tabs.create({ url: "chrome://extensions/shortcuts" }) } })])),
       row("Zoom", null, el("kbd", { className: "keycap", textContent: "Ctrl + scroll" })),
       row("Close / stop selecting", null, el("kbd", { className: "keycap", textContent: "Esc" }))
@@ -1547,6 +1598,14 @@ async function syncPage(section) {
         "Also sync your settings (theme, autosave, switching, sync timing…) with your other browsers that have this on. How each browser syncs, board zoom and column width stay per browser.",
         switchCtl("syncSettings"))
     ]));
+
+    const { syncDevices = null, deviceId = "" } = await chrome.storage.local.get(["syncDevices", "deviceId"]);
+    const seenAt = d => d.seen || d.at || 0;
+    out.push(section("Connected browsers (Experimental)", syncDevices && Object.keys(syncDevices).length
+      ? Object.entries(syncDevices).sort((a, b) => seenAt(b[1]) - seenAt(a[1])).map(([id, d]) =>
+          row(`${d.browser || "Browser"}${d.os ? " on " + d.os : ""}${id === deviceId ? " (this browser)" : ""}`,
+            `Version ${d.version || "?"} · last synced ${id === deviceId ? "from here" : timeAgo(seenAt(d))} · ID ${id.slice(-6)}`, null))
+      : [el("div", { className: "set-row muted", textContent: "Browsers appear here after the next sync." })]));
 
     // When to sync (gist / server / webdav run in the background)
     if (method !== "folder") {
@@ -2038,9 +2097,14 @@ async function loadCanvas() {
   canvasLoaded = true;
 }
 
-function saveCanvas() {
+let layoutChanged = false;      // a workflow was moved or resized by hand since the last save
+function saveCanvas(changed = false) {
+  layoutChanged = layoutChanged || changed;
   clearTimeout(canvasSaveTimer);
-  canvasSaveTimer = setTimeout(() => chrome.storage.local.set({ [CANVAS_KEY]: canvas }), 250);
+  canvasSaveTimer = setTimeout(() => {
+    chrome.storage.local.set({ [CANVAS_KEY]: canvas, ...(layoutChanged ? { layoutAt: Date.now() } : {}) });
+    layoutChanged = false;
+  }, 250);
 }
 
 function applyView() {
@@ -2178,6 +2242,7 @@ function fitCanvas() {
 function tidyCanvas() {
   canvas.pos = {};
   renderBoard();
+  saveCanvas(true);
   requestAnimationFrame(fitCanvas);
 }
 
@@ -2233,7 +2298,7 @@ function enableCardMove(card, head) {
       window.removeEventListener("pointercancel", up);
       card.classList.remove("moving");
       movingCard = false;
-      saveCanvas();
+      saveCanvas(moved);
       if (pendingRender) { pendingRender = false; renderBoard(); }
     };
     window.addEventListener("pointermove", move);
@@ -2351,10 +2416,11 @@ function enableCardResize(card) {
         if (!p) return;
         delete p.w; delete p.h;
         card.style.width = ""; card.style.height = ""; card.style.maxHeight = "";
-        saveCanvas();
+        saveCanvas(true);
       } else if (settings.display === "board") {
         applyBoardWidth(320);
         setSetting("boardWidth", 320);
+        chrome.storage.local.set({ layoutAt: Date.now() });
       }
     });
     h.addEventListener("pointerdown", e => {
@@ -2420,8 +2486,8 @@ function enableCardResize(card) {
             const real = card.offsetHeight;
             if (dir.includes("n") && p.h && real < p.h) { p.y += p.h - real; card.style.top = p.y + "px"; }
           }
-          saveCanvas();
-        } else setSetting("boardWidth", boardW);
+          saveCanvas(true);
+        } else { setSetting("boardWidth", boardW); chrome.storage.local.set({ layoutAt: Date.now() }); }
         if (pendingRender) { pendingRender = false; renderBoard(); }
       };
       window.addEventListener("pointermove", move);
@@ -2957,7 +3023,12 @@ function renderDisplaySeg() {
 
 // ---------- data ----------
 async function load() {
-  const data = await chrome.storage.local.get(["workflows", "activeWorkflowId", "looseTabs", "openWindows", "pinnedTabs"]);
+  const data = await chrome.storage.local.get(["workflows", "activeWorkflowId", "looseTabs", "openWindows", "pinnedTabs", "collapsed"]);
+  if (data.collapsed) {
+    collapsed.clear();
+    data.collapsed.forEach(id => collapsed.add(id));
+    writeLocal("tm-collapsed", data.collapsed);
+  } else if (collapsed.size) chrome.storage.local.set({ collapsed: [...collapsed] });
   state = { workflows: data.workflows || {}, activeWorkflowId: data.activeWorkflowId || null,
             looseTabs: data.looseTabs || [], openWindows: data.openWindows || {},
             pinnedTabs: (data.pinnedTabs && data.pinnedTabs.tabs) || [] };
@@ -2981,6 +3052,8 @@ document.addEventListener("pointercancel", settingsPointerUp, true);
 chrome.storage.onChanged.addListener((ch, area) => {
   if (area !== "local") return;
   if (ch.workflows || ch.activeWorkflowId || ch.looseTabs || ch.openWindows || ch.pinnedTabs) load();
+  // A layout arrived from another browser.
+  if (ch.layoutRemote) { clearTimeout(canvasSaveTimer); canvasLoaded = false; load(); }
   if (ch.history) updateUndoBtn();
   if ((ch.history || ch.trash || ch.groupCopies) && !$("historyView").classList.contains("hidden")) renderHistory();
   const typingInSettings = $("settings").contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName);
@@ -2990,7 +3063,7 @@ chrome.storage.onChanged.addListener((ch, area) => {
     if (settingsPointerDown) settingsRenderPending = true;
     else renderSettings();
   }
-  if (ch.workflows || ch.looseTabs || ch.tombstones) scheduleFolderSync();
+  if (ch.workflows || ch.looseTabs || ch.tombstones || (ch.layoutAt && settings.syncLayout)) scheduleFolderSync();
   if (ch.updateNotice) maybeShowUpdate();
 });
 
@@ -2998,7 +3071,8 @@ let folderSyncStarted = false;
 onSettings(s => {
   if (s.syncMethod === "folder" && !folderSyncStarted) { folderSyncStarted = true; setTimeout(() => folderSyncNow(), 1500); }
   const autosaveChanged = s.autosaveEnabled !== settings.autosaveEnabled
-    || s.display !== settings.display || s.switchMode !== settings.switchMode;
+    || s.display !== settings.display || s.switchMode !== settings.switchMode
+    || s.keepPinnedTabs !== settings.keepPinnedTabs || String(s.pinnedNoCopy) !== String(settings.pinnedNoCopy);
   settings = s;
   renderDisplaySeg();
   paintPaletteBtn();
@@ -3074,6 +3148,34 @@ setView(location.hash.slice(1) || "board");
 updateUndoBtn();
 load();
 
+// ---------- commands from the palette on a website (Ctrl+Shift+K) ----------
+// Commands that need this page are handed over through storage.session, addressed to this tab.
+let ownTabId = null;
+chrome.tabs.getCurrent(t => { ownTabId = t ? t.id : null; runManagerAction(); });
+const MANAGER_ACTIONS = {
+  newWorkflow: () => newWorkflow(),
+  newTab: () => newTabDialog(LOOSE),
+  search: () => { setView("board"); $("search").focus(); },
+  syncSettings: () => openSettingsPage("sync"),
+  syncNow: async () => syncToast(await runSync()),
+  exportAll: () => exportAll(),
+  palette: () => managerPalette()
+};
+async function runManagerAction() {
+  if (ownTabId === null || !chrome.storage.session) return;
+  const { managerAction: a } = await chrome.storage.session.get("managerAction");
+  if (!a || a.tabId !== ownTabId) return;
+  await chrome.storage.session.remove("managerAction");
+  if (Date.now() - a.at > 20000 || !MANAGER_ACTIONS[a.action]) return;
+  setTimeout(() => {
+    if (!$("modal").classList.contains("hidden") && a.action !== "search") return;   // a dialog is open already
+    MANAGER_ACTIONS[a.action]();
+  }, 150);
+}
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area === "session" && ch.managerAction && ch.managerAction.newValue) runManagerAction();
+});
+
 // ---------- welcome & update screens ----------
 function sheetDialog(children, wide = true) {
   const m = $("modal");
@@ -3100,7 +3202,7 @@ function showWelcome() {
       point("switch", "Switching", "Open another workflow from the popup or here. Your tabs are saved, closed and the other workflow’s tabs open."),
       point("divider", "Dividers", "Split your tab strip with named, coloured divider tabs (Alt+Shift+D). They sleep, so they cost almost no memory."),
       point("cloud", "Sync & backups", "Sync between Chrome, Helium, Brave… in Settings → Sync. Daily backups and 3 copies per workflow keep you safe."),
-      point("command", "Shortcuts", "Ctrl+Shift+K opens the popup, Ctrl+K here opens the command palette, Ctrl+Z undoes.")
+      point("command", "Shortcuts", "Ctrl+Shift+K opens the command palette on any website, Ctrl+K here opens it in the Session Manager, Ctrl+Z undoes.")
     ]),
     el("div", { className: "buttons" }, [el("button", { className: "btn primary", textContent: "Get started", on: { click: done } })])
   ]);

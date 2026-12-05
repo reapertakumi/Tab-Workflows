@@ -1,5 +1,5 @@
 // Monochrome line icons (24x24, stroke = currentColor). One path string per icon.
-const ICON_PATHS = {
+var ICON_PATHS = {
   folder:    "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
   briefcase: "M4 7h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2 M2 13h20",
   code:      "M16 18l6-6-6-6 M8 6l-6 6 6 6",
@@ -43,7 +43,7 @@ const ICON_PATHS = {
 };
 
 // UI glyphs (not offered in the picker)
-const UI_PATHS = {
+var UI_PATHS = {
   plus:    "M12 5v14 M5 12h14",
   divider: "M3 12h18 M7 6h10 M7 18h10",
   save:    "M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z M17 21v-8H7v8 M7 3v5h8",
@@ -87,7 +87,7 @@ const UI_PATHS = {
 };
 
 // Old emoji icons from v1 -> new icon names
-const EMOJI_MAP = {
+var EMOJI_MAP = {
   "📁":"folder","💼":"briefcase","💻":"laptop","🧪":"flask","📚":"book","🎓":"school","✍️":"pen",
   "🎨":"brush","🎵":"music","🎮":"gamepad","🛒":"cart","💰":"dollar","📈":"chart","📰":"news",
   "🏠":"home","✈️":"plane","🍳":"coffee","🏋️":"dumbbell","❤️":"heart","⭐":"star","🔥":"flame",

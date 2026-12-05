@@ -565,6 +565,8 @@ body.view-settings .palette-btn { display: inline-flex; }
 
 /* a collapsed workflow shrinks to its header, even after it was resized on the canvas */
 .card.collapsed:not(.folding) { height: auto !important; }
+/* while opening / closing, the tab list is only clipped: no scrollbar and no squeezing */
+.canvas-world .card.folding .card-body { flex-shrink: 0; overflow: hidden; }
 .canvas-world .card.collapsed .rz-n, .canvas-world .card.collapsed .rz-s,
 .canvas-world .card.collapsed .rz-ne, .canvas-world .card.collapsed .rz-nw,
 .canvas-world .card.collapsed .rz-se, .canvas-world .card.collapsed .rz-sw { display: none; }
@@ -799,3 +801,4 @@ body.selecting .fav-slot > img, body.selecting .fav-slot > .fav { opacity: 0; tr
 .tab-row.shared-pin .tab-text { opacity: .78; }
 .tab-row.shared-pin:hover .tab-text { opacity: 1; }
 body.selecting .tab-row.shared-pin { cursor: default; }
+.tab-row.shared-pin.no-copy .pin { opacity: .4; }

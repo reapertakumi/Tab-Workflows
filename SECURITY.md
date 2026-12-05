@@ -68,6 +68,7 @@ specific address. The extension contacts it only to read and write the encrypted
 | Storage, Unlimited storage | Keep workflows, settings, history and backups on your device. |
 | Favicon | Show site icons using the browser's built-in icon service. |
 | Alarms | Run the daily backup and sync in the background at set times. |
+| Active tab, Scripting | Only when you press the command palette shortcut (Ctrl+Shift+K): show the palette on top of the page you're on. Nothing is read from the page, and access ends when you leave or reload it. |
 | Downloads (optional) | Only if you choose to save daily backup files to your Downloads folder. |
 | Access to websites (optional) | Only the GitHub, server or WebDAV address you connect for sync, to read and write the encrypted sync file. |
 

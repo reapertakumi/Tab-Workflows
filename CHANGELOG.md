@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.0.6
+
+### Added
+* **Shortcut for the Session Manager.** "Open the Tab Session Manager" is on the browser's shortcuts page (default Alt+Shift+M). It switches to the manager if it's already open, otherwise opens it.
+* **Layout sync.** With sync on, collapsed workflows, canvas positions and sizes, and board column width are shared between your browsers. The newest change wins. Turn it off with Settings → Appearance → Sync layout (on by default).
+* **Connected browsers (experimental).** The Sync page lists the browsers using the same synced copy, for Shared folder, GitHub Gist, your own server and WebDAV.
+
+### Changed
+* The default shortcut for inserting a divider tab is now Ctrl+Shift+D. This applies to new installs; an existing shortcut isn't changed.
+* Opening a workflow now reveals its tabs without fading or sliding them.
+
+### Fixed
+* On the canvas, opening a workflow no longer covers the ones below it: they move further down.
+* Tabs no longer jump after a workflow finishes opening.
+* Ticking or unticking a tab no longer scrolls the workflow back to the top.
+
+## 1.0.5
+
+### Added
+* **Command palette on any website.** Press Ctrl+Shift+K on any page and the command palette opens in the middle of the screen, on top of the page. The page behind is dimmed, not blurred. It does everything the Ctrl+K palette in the Session Manager does: search every tab in every workflow, switch workflows and run any command. Commands that need the Session Manager, like New workflow, Settings or Export, open it and run there. Keys you type in it never trigger the website's own shortcuts. Press Esc, click outside or press Ctrl+Shift+K again to close it. On pages extensions can't open anything on (chrome:// pages, the New Tab page, the Web Store), the Session Manager's palette opens instead. Tab Workflows can only see the tab you pressed the shortcut on, and only at that moment, so it still doesn't need access to your websites.
+* **Don't copy a pinned tab to other workflows.** With Keep pinned tabs open on, right-click a pinned tab at the top of a workflow and choose "Don't copy to other workflows". It stays pinned in the window it's in, but it isn't copied into workflows or windows you open, or onto your other browsers. Choose "Copy to other workflows again" to undo it.
+* **Leave out pinned tabs for a whole workflow.** With Keep pinned tabs open on, a workflow's ⋯ menu has "Leave out pinned tabs". That workflow then keeps its own pinned tabs and saves them, so they close when you switch away. Pinned tabs from other workflows don't come into it, and its pinned tabs aren't shared with anything else. Its card shows an OWN PINS label. Choose "Share pinned tabs again" to turn it off. When you switch back to a normal workflow, your shared pinned tabs come back.
+* Settings → Keyboard shows the shortcut for the command palette on websites, with a button to change it.
+
+### Changed
+* **Ctrl+Shift+K now opens the command palette instead of the popup.** The popup has no shortcut by default now. You can give it one at chrome://extensions/shortcuts ("Open Tab Workflows"). If you updated and Ctrl+Shift+K still opens the popup, Chrome kept your old shortcut. Set Ctrl+Shift+K for "Command palette on the page you're on" there.
+
 ## 1.0.4
 
 ### Added

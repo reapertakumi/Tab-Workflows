@@ -187,3 +187,34 @@ input[type=text]:focus { outline: none; border-color: var(--primary); }
 .cswatch { width: 20px; height: 20px; border-radius: 50%; padding: 0; cursor: pointer; border: 2px solid var(--surface); box-shadow: 0 0 0 1px var(--border); background: var(--wf-color); }
 .cswatch.none { background: linear-gradient(135deg, transparent 45%, var(--danger) 45%, var(--danger) 55%, transparent 55%), var(--tile); }
 .cswatch.on { box-shadow: 0 0 0 2px var(--fg); }
+
+/* workflow "⋯" menu */
+.more-wrap { position: relative; }
+.iconbtn.more-btn.on { background: var(--hover); color: var(--fg); }
+.pmenu {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 140px; padding: 4px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-lg, var(--shadow));
+  animation: confirm-in .12s ease-out;
+}
+.pmenu-item {
+  width: 100%; display: flex; align-items: center; gap: 9px; padding: 6px 9px; border: none; border-radius: 6px;
+  background: transparent; text-align: left; font-size: 12.5px; color: var(--fg);
+}
+.pmenu-item svg { color: var(--muted); }
+.pmenu-item:hover, .pmenu-item:focus-visible { background: var(--hover); outline: none; }
+.pmenu-item.danger, .pmenu-item.danger svg { color: var(--danger); }
+.item { overflow: visible; }
+.item > .tabs { border-radius: 0 0 12px 12px; }
+.item[data-color]::before { border-radius: 12px 0 0 12px; }
+
+/* reorder mode */
+.item.reordering { border-color: var(--primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 25%, transparent), var(--shadow); }
+.reorder-bar { display: flex; align-items: center; gap: 2px; padding: 0 6px 6px 10px; }
+.reorder-lbl { flex: 1; font-size: 12px; color: var(--muted); }
+.reorder-bar .iconbtn.up svg { transform: rotate(180deg); }
+.reorder-bar .iconbtn:disabled { opacity: .35; cursor: default; background: transparent; }
+.reorder-bar .btn { margin-left: 4px; }
+
+/* tab title / favicon open the tab */
+.tabs .go { cursor: pointer; }
+.tabs span.t.go:hover { text-decoration: underline; text-underline-offset: 2px; }

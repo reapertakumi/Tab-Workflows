@@ -120,9 +120,18 @@ const looksUnloaded = t => !t.title || t.title === t.url || t.url.endsWith(t.tit
 // "Keep pinned tabs open": pinned tabs belong to no workflow, so they're never saved into one.
 const keepPins = () => !!settings.keepPinnedTabs;
 const withoutPins = list => keepPins() ? list.filter(t => !t.pinned) : list;
+// A workflow can leave out pinned tabs (⋯ menu → "Leave out pinned tabs"): for it, pinned tabs work as if
+// "Keep pinned tabs open" were off. Its own pinned tabs are saved in it and close when you switch away,
+// pinned tabs from other workflows don't come into its windows, and its pinned tabs aren't shared.
+const noPinsWf = wf => keepPins() && !!(wf && wf.noPins);
+// windows (from readWindows) -> does this one belong to a workflow that leaves out pinned tabs?
+const pinsOwnedBy = (workflows, map, activeId) => w => noPinsWf(workflows[ownerOf(w.windowId, map, activeId)]);
+// A pinned tab can be kept out of copying (its right-click menu → "Don't copy to other workflows").
+const noCopyPin = url => (settings.pinnedNoCopy || []).includes(url);
+const copyable = tabs => (tabs || []).filter(t => !noCopyPin(t.url));
 
-function savedWindowFrom(w, known, ginfo = new Map()) {
-  const src = withoutPins(w.tabs);
+function savedWindowFrom(w, known, ginfo = new Map(), ownPins = false) {
+  const src = ownPins ? w.tabs : withoutPins(w.tabs);
   const a = src.findIndex(t => t.active);
   const groups = {};
   const tabs = src.map(t => {
@@ -146,10 +155,11 @@ function savedWindowFrom(w, known, ginfo = new Map()) {
   return saved;
 }
 
-async function snapshotOf(wins) {
+// ownPins(w): keep the window's pinned tabs in the snapshot (its workflow leaves out shared pinned tabs).
+async function snapshotOf(wins, ownPins = () => false) {
   const known = wins.some(w => w.tabs.some(looksUnloaded)) ? await knownTabInfo() : new Map();
   const ginfo = await groupInfo(wins);
-  return { savedAt: Date.now(), windows: wins.map(w => savedWindowFrom(w, known, ginfo)) };
+  return { savedAt: Date.now(), windows: wins.map(w => savedWindowFrom(w, known, ginfo, ownPins(w))) };
 }
 
 // Snapshot of the windows that belong to the active workflow (all of them in "replace" mode).
@@ -204,7 +214,8 @@ async function saveNow({ stamp = false } = {}) {
     for (const w of wins) if (!map[w.windowId]) { map[w.windowId] = activeWorkflowId; mapChanged = true; }
   }
 
-  const snap = await snapshotOf(wins);
+  const ownPins = pinsOwnedBy(workflows, map, activeWorkflowId);
+  const snap = await snapshotOf(wins, ownPins);
   const update = { currentSession: snap };
   if (mapChanged) update.openWindows = map;
 
@@ -226,7 +237,8 @@ async function saveNow({ stamp = false } = {}) {
     wf.windows = windows;
     update.workflows = workflows;
   }
-  const pins = await pinnedUpdate(wins);
+  // Windows of workflows that leave out pinned tabs don't share theirs.
+  const pins = await pinnedUpdate(wins.filter(w => !ownPins(w)));
   if (pins) update.pinnedTabs = pins;
   await chrome.storage.local.set(update);
 }
@@ -248,7 +260,8 @@ function pinnedOpenNow(wins) {
 }
 
 async function pinnedUpdate(wins) {
-  if (!keepPins() || !pinsSettled) return null;
+  // No window shares pinned tabs right now (they all leave them out): keep the set as it is.
+  if (!keepPins() || !pinsSettled || !wins.length) return null;
   const tabs = pinnedOpenNow(wins);
   const { pinnedTabs } = await chrome.storage.local.get("pinnedTabs");
   if (pinnedTabs && pinKey(pinnedTabs.tabs || []) === pinKey(tabs)) {
@@ -267,6 +280,92 @@ async function addPinnedTabs(windowId, tabs) {
     have.add(t.url);
     await chrome.tabs.create({ windowId, url: t.url, pinned: true, active: false, index: i++ }).catch(() => {});
   }
+}
+
+// The open windows that share their pinned tabs (not those of workflows that leave pinned tabs out).
+async function sharedPinWindows(wins) {
+  wins = wins || await readWindows();
+  const [map, { workflows = {}, activeWorkflowId = null }] =
+    await Promise.all([getOpenWindows(), chrome.storage.local.get(["workflows", "activeWorkflowId"])]);
+  const own = pinsOwnedBy(workflows, map, activeWorkflowId);
+  return wins.filter(w => !own(w));
+}
+
+// The pinned tabs to copy into a new window: the ones open in the windows that share them (leaving out
+// `skipWindowId`, the new window itself). If every other window leaves pinned tabs out, the last known set.
+// Pinned tabs marked "Don't copy to other workflows" are never copied.
+async function pinsToCopy(skipWindowId) {
+  const all = (await readWindows()).filter(w => w.windowId !== skipWindowId);
+  const shared = await sharedPinWindows(all);
+  let tabs = [];
+  if (shared.length) tabs = pinnedOpenNow(shared);
+  else if (all.length && pinsSettled) {
+    const { pinnedTabs } = await chrome.storage.local.get("pinnedTabs");
+    tabs = (pinnedTabs && pinnedTabs.tabs) || [];
+  }
+  return copyable(tabs);
+}
+
+// Back from a workflow that leaves pinned tabs out: the shared pinned tabs open again in your window.
+async function restoreSharedPins() {
+  const { pinnedTabs } = await chrome.storage.local.get("pinnedTabs");
+  const tabs = (pinnedTabs && pinnedTabs.tabs) || [];
+  if (!tabs.length) return;
+  const wins = (await chrome.windows.getAll({ windowTypes: ["normal"] })).filter(w => !w.incognito);
+  const main = wins.find(w => w.focused) || wins[0];
+  if (main) await addPinnedTabs(main.id, tabs);
+}
+
+// Switching from workflow `from` to `to` in the same window: do the pinned tabs stay, and do the shared
+// ones need to come back?
+const pinSwitchPlan = (from, to) => ({
+  keep: keepPins() && !noPinsWf(from) && !noPinsWf(to),
+  restore: keepPins() && noPinsWf(from) && !noPinsWf(to)
+});
+
+// ⋯ menu → "Leave out pinned tabs" / "Share pinned tabs again".
+async function setNoPins({ id, value }) {
+  const { workflows } = await loadState();
+  const wf = workflows[id];
+  if (!wf || id === LOOSE) return;
+  if (!!wf.noPins === !!value) return;
+  if (value) wf.noPins = true; else delete wf.noPins;
+  wf.savedAt = Date.now();
+  await persist({ workflows });
+  if (!keepPins()) return;
+  const wids = await windowsOf(id);
+  if (!wids.length) return;
+  const { pinnedTabs } = await chrome.storage.local.get("pinnedTabs");
+  const shared = (pinnedTabs && pinnedTabs.tabs) || [];
+  if (value) {
+    // The shared pinned tabs leave its windows. One that's open only there first gets a copy in a window
+    // that still shares pinned tabs, so it isn't lost (with no such window it stays in the saved set).
+    const urls = new Set(shared.map(t => t.url));
+    const wins = await readWindows();
+    const mine = wins.filter(w => wids.includes(w.windowId));
+    const others = (await sharedPinWindows(wins)).filter(w => !wids.includes(w.windowId));
+    const leaving = mine.flatMap(w => w.tabs.filter(t => t.pinned && urls.has(t.url)));
+    if (others.length) {
+      const elsewhere = new Set(others.flatMap(w => w.tabs.filter(t => t.pinned).map(t => t.url)));
+      const lonely = leaving.filter(t => !elsewhere.has(t.url)).map(t => ({ url: t.url, title: t.title, favIconUrl: t.favIconUrl }));
+      if (lonely.length) await addPinnedTabs(others[0].windowId, lonely);
+    }
+    for (const w of mine) {
+      const go = w.tabs.filter(t => t.pinned && urls.has(t.url));
+      if (go.length && go.length === w.tabs.length) await chrome.tabs.create({ windowId: w.windowId, active: true }).catch(() => {});
+    }
+    if (leaving.length) await chrome.tabs.remove(leaving.map(t => t.id)).catch(() => {});
+  } else {
+    // Shared pinned tabs come back: always with "switch in this window", in "new window" mode only when
+    // pinned tabs are copied into every workflow / window.
+    const s = await getSettings();
+    if (s.switchMode !== "windows") await restoreSharedPins();
+    else if (["workflow", "every", "sync"].includes(s.pinnedScope)) {
+      const tabs = await pinsToCopy();
+      for (const wid of wids) await addPinnedTabs(wid, tabs);
+    }
+  }
+  await saveNow();
 }
 
 function scheduleSave() {
@@ -309,8 +408,11 @@ chrome.windows.onCreated.addListener(win => {
   if (!settings.keepPinnedTabs || !["every", "sync"].includes(settings.pinnedScope)) return;
   setTimeout(() => enqueue(async () => {
     if (switching) return;
-    const others = (await readWindows()).filter(w => w.windowId !== win.id);
-    const pins = pinnedOpenNow(others);
+    // A window of a workflow that leaves pinned tabs out doesn't get them.
+    const own = await readWindows();
+    const here = own.find(w => w.windowId === win.id);
+    if (here && !(await sharedPinWindows([here])).length) return;
+    const pins = await pinsToCopy(win.id);
     if (pins.length) await addPinnedTabs(win.id, pins);
   }), 300);
 });
@@ -421,7 +523,7 @@ async function liveLayoutFor(id) {
   if (!wf || wf.autosave === false) return null;
   const map = await getOpenWindows();
   let mine = (await readWindows()).filter(w => ownerOf(w.windowId, map, activeWorkflowId) === id);
-  if (keepPins() && mine.length) {
+  if (keepPins() && !wf.noPins && mine.length) {
     // Positions in a workflow don't count pinned tabs (they aren't saved in it); a window with only
     // pinned tabs is where the workflow's first tabs go.
     const stripped = mine.map(w => ({ ...w, tabs: w.tabs.filter(t => !t.pinned) }));
@@ -636,9 +738,10 @@ async function deleteGroupCopy({ id }) {
 
 // Fill an existing window with a saved window's tabs, in order, then close the window's old tabs.
 // All tabs are created at once (in parallel), put in order with ONE move call, then old tabs go in ONE remove call.
-async function fillWindow(win, sw, keepManager, lazy = false) {
+// keepPinned: the window's pinned tabs stay (see pinSwitchPlan).
+async function fillWindow(win, sw, keepManager, lazy = false, keepPinned = keepPins()) {
   const oldTabs = (win.tabs || []).filter(t => !(keepManager && (t.url || t.pendingUrl || "").startsWith(MANAGER_URL))
-    && !(keepPins() && t.pinned));
+    && !(keepPinned && t.pinned));
   const managerTabs = (win.tabs || []).filter(t => !oldTabs.includes(t));
   // (The old workflow was already saved when the switch started.)
   // 1) The new workflow opens: its tabs are created in order and the right one is shown straight away…
@@ -653,7 +756,7 @@ async function fillWindow(win, sw, keepManager, lazy = false) {
     const mine = new Set(created.filter(Boolean).map(t => currentTabId(t.id)));
     const now = await chrome.tabs.query({ windowId: win.id }).catch(() => []);
     const left = now.filter(t => !mine.has(t.id) && !keep.has(t.id) && ![...keep].some(k => currentTabId(k) === t.id)
-      && !(keepManager && (t.url || t.pendingUrl || "").startsWith(MANAGER_URL)) && !(keepPins() && t.pinned));
+      && !(keepManager && (t.url || t.pendingUrl || "").startsWith(MANAGER_URL)) && !(keepPinned && t.pinned));
     if (!left.length) break;
     console.warn(`Tab Workflows: ${left.length} old tab(s) were still open after switching – closing them`);
     await closeTabsArchivingGroups(left);
@@ -670,7 +773,7 @@ async function clearHistory() {
 
 // "Replace" mode: swap everything that's open for `savedWindows`, in exactly the saved order.
 // The current window is reused; extra saved windows get their own window, other old windows are closed.
-async function replaceAllTabs(savedWindows) {
+async function replaceAllTabs(savedWindows, keepPinned = keepPins()) {
   savedWindows = (savedWindows || []).filter(w => w.tabs && w.tabs.length);
   if (!savedWindows.length) savedWindows = EMPTY_WINDOWS();
   const s = await getSettings();
@@ -681,7 +784,7 @@ async function replaceAllTabs(savedWindows) {
   const managerElsewhere = others.some(w => (w.tabs || []).some(t => (t.url || "").startsWith(MANAGER_URL)));
 
   if (mainWin) {
-    await fillWindow(mainWin, savedWindows[0], s.keepManagerOpen, s.lazyLoad);
+    await fillWindow(mainWin, savedWindows[0], s.keepManagerOpen, s.lazyLoad, keepPinned);
   } else {
     mainWin = await openSavedWindow(savedWindows[0], { focused: true }, s.lazyLoad);
   }
@@ -695,7 +798,7 @@ async function replaceAllTabs(savedWindows) {
     await chrome.tabs.create({ windowId: mainWin.id, url: MANAGER_URL, active: false }).catch(() => {});
   }
   // Kept pinned tabs from windows that are about to close move into the main window (once per link).
-  if (keepPins()) {
+  if (keepPinned) {
     const have = new Set((await chrome.tabs.query({ windowId: mainWin.id, pinned: true }).catch(() => [])).map(t => t.url || t.pendingUrl));
     for (const w of others) for (const t of (w.tabs || []).filter(x => x.pinned).sort((a, b) => a.index - b.index)) {
       const url = t.url || t.pendingUrl;
@@ -721,9 +824,11 @@ async function openInNewWindows(id, savedWindows) {
   if (!savedWindows.length) savedWindows = EMPTY_WINDOWS();
   const s = await getSettings();
   const map = await getOpenWindows();
-  // "Copy into every workflow" / "every window": each workflow window that opens also gets the pinned tabs open now.
-  const copyPins = s.keepPinnedTabs && ["workflow", "every", "sync"].includes(s.pinnedScope)
-    ? pinnedOpenNow(await readWindows()) : [];
+  const { workflows = {} } = await chrome.storage.local.get("workflows");
+  // "Copy into every workflow" / "every window": each workflow window that opens also gets the pinned tabs open now
+  // (not a workflow that leaves pinned tabs out).
+  const copyPins = s.keepPinnedTabs && ["workflow", "every", "sync"].includes(s.pinnedScope) && !noPinsWf(workflows[id])
+    ? await pinsToCopy() : [];
   for (let i = 0; i < savedWindows.length; i++) {
     const win = await openSavedWindow(savedWindows[i], { focused: i === 0 }, s.lazyLoad).catch(() => null);
     if (win) map[win.id] = id;
@@ -821,7 +926,7 @@ async function saveIntoWorkflow({ id }) {
   if (!workflows[id]) return;
   const mine = wins.filter(w => ownerOf(w.windowId, map, activeWorkflowId) === id);
   if (!mine.length) return false;
-  const snap = await snapshotOf(mine);
+  const snap = await snapshotOf(mine, () => noPinsWf(workflows[id]));
   workflows[id].windows = carryNames(JSON.parse(JSON.stringify(snap.windows)), workflows[id].windows).filter(w => w.tabs.length);
   workflows[id].savedAt = snap.savedAt;
   await persist({ workflows });
@@ -835,10 +940,18 @@ async function saveCurrent() {
   return saveIntoWorkflow({ id: activeWorkflowId });
 }
 
-async function editWorkflow({ id, name, icon, note, color, tags }) {
+async function editWorkflow({ id, name, icon, note, color, tags, hidden }) {
   const { workflows } = await loadState();
   const wf = workflows[id];
   if (!wf) return;
+  if (hidden !== undefined) {
+    // Hidden from the popup only; the Session Manager still shows it. Not a content change: savedAt stays.
+    if (hidden) wf.hidden = true; else delete wf.hidden;
+    if (name === undefined && icon === undefined && note === undefined && color === undefined && tags === undefined) {
+      await persist({ workflows });
+      return;
+    }
+  }
   if (name) wf.name = name;
   if (icon) wf.icon = icon;
   if (note !== undefined) { note = String(note || "").trim(); if (note) wf.note = note; else delete wf.note; }
@@ -849,6 +962,22 @@ async function editWorkflow({ id, name, icon, note, color, tags }) {
   }
   wf.savedAt = Date.now();     // newer version -> other browsers pick up the new name / icon
   await persist({ workflows });
+}
+
+// Move a workflow one place up (dir -1) or down (dir +1) in the list.
+// visibleOnly: skip workflows hidden from the popup, so each move there visibly changes something.
+async function reorderWorkflow({ id, dir, visibleOnly }) {
+  const { workflows } = await loadState();
+  const list = Object.values(workflows).sort(workflowOrder);
+  const i = list.findIndex(w => w.id === id);
+  if (i < 0) return false;
+  let j = i + (dir < 0 ? -1 : 1);
+  while (visibleOnly && list[j] && list[j].hidden) j += dir < 0 ? -1 : 1;
+  if (!list[j]) return false;
+  [list[i], list[j]] = [list[j], list[i]];
+  list.forEach((w, k) => { w.order = k; });
+  await persist({ workflows });
+  return true;
 }
 
 async function setAutosave({ id, value }) {
@@ -919,8 +1048,10 @@ async function openWorkflow({ id, pinned }) {
 
   clearTimeout(saveTimer);
   await saveNow(); // save what is open right now (each workflow only if its autosave is on)
+  const plan = pinSwitchPlan(workflows[activeWorkflowId], target);
   await withSwitching(async () => {
-    await replaceAllTabs(target.windows);
+    await replaceAllTabs(target.windows, plan.keep);
+    if (plan.restore) await restoreSharedPins();
     if (extraPins.length) {
       const wins = (await chrome.windows.getAll({ windowTypes: ["normal"] })).filter(w => !w.incognito);
       const main = wins.find(w => w.focused) || wins[0];
@@ -950,9 +1081,14 @@ async function createWorkflow({ name, icon, save = { mode: "none" } }) {
   }
 
   const id = newId();
+  const { workflows: before } = await loadState();
+  const plan = pinSwitchPlan(before[activeWorkflowId], null);
   await withSwitching(async () => {
     if (windowsMode) await openInNewWindows(id, null); // a new window with one empty tab
-    else await replaceAllTabs(null);                    // closes everything, leaves one empty tab
+    else {
+      await replaceAllTabs(null, plan.keep);            // closes everything, leaves one empty tab
+      if (plan.restore) await restoreSharedPins();
+    }
     const { workflows } = await loadState();
     workflows[id] = {
       id, name: name || "Untitled", icon: icon || "folder", autosave: settings.newWorkflowAutosave !== false,
@@ -1188,7 +1324,7 @@ async function setTabPinned({ id, win, idx, pinned }) {
   const layout = await liveLayoutFor(id);
   const liveTab = layout && layout[win] ? layout[win].tabs[idx] : null;
 
-  if (pinned && keepPins()) {
+  if (pinned && keepPins() && !wf.noPins) {
     w.tabs.splice(idx, 1);
     wf.windows = wf.windows.filter(x => x.tabs.length);
     wf.windows.forEach(fixActive);
@@ -1373,11 +1509,11 @@ async function openManager({ view } = {}) {
 
 // ---------- messages from the popup and the Session Manager ----------
 const handlers = {
-  saveAsWorkflow, saveIntoWorkflow, editWorkflow, setAutosave, deleteWorkflow,
+  saveAsWorkflow, saveIntoWorkflow, editWorkflow, reorderWorkflow, setAutosave, deleteWorkflow,
   openWorkflow, createWorkflow, createEmptyWorkflow,
-  moveTab, moveTabs, removeTab, removeTabs, addTab, editTab, focusTab, setTabPinned, focusPinned, unpinShared, closeShared, sortWorkflow, dedupeWorkflow, clearWorkflow,
+  moveTab, moveTabs, removeTab, removeTabs, addTab, editTab, focusTab, setTabPinned, setNoPins, focusPinned, unpinShared, closeShared, sortWorkflow, dedupeWorkflow, clearWorkflow,
   importWorkflows, clearAllData, openManager, saveCurrent,
-  addDivider, editDivider, removeLabel, insertDividerTab, restoreWorkflowCopy,
+  addDivider, editDivider, removeLabel, insertDividerTab, restoreWorkflowCopy, managerAction,
   undo, undoTo, clearHistory, restoreFromTrash, deleteFromTrash, emptyTrash, openGroupCopy, deleteGroupCopy,
   makeBackup: () => makeBackup({ auto: false }), downloadLatestBackup: async () => {
     const { backups = [] } = await chrome.storage.local.get("backups");

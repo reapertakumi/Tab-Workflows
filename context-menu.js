@@ -25,7 +25,7 @@ const createMenu = props => chrome.contextMenus.create(props, () => void chrome.
 async function buildContextMenus() {
   if (!chrome.contextMenus) return;
   const { workflows = {} } = await chrome.storage.local.get("workflows");
-  const list = Object.values(workflows).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  const list = Object.values(workflows).sort(workflowOrder);
   await removeAllMenus();
 
   for (const [parent, title, ctx, pattern] of [
@@ -102,7 +102,7 @@ chrome.contextMenus && chrome.contextMenus.onClicked.addListener((info, tab) => 
 // Keep the list in step with your workflows (created, renamed, deleted, synced in).
 chrome.storage.onChanged.addListener((ch, area) => {
   if (area !== "local" || !ch.workflows) return;
-  const names = v => JSON.stringify(Object.values(v || {}).map(w => [w.id, w.name, w.createdAt]));
+  const names = v => JSON.stringify(Object.values(v || {}).map(w => [w.id, w.name, w.createdAt, w.order]));
   if (names(ch.workflows.oldValue) !== names(ch.workflows.newValue)) scheduleMenuRebuild();
 });
 chrome.runtime.onInstalled.addListener(scheduleMenuRebuild);

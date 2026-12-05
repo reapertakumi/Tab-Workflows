@@ -46,8 +46,8 @@ The **Session Manager** shows every workflow on a board, a list or an endless ca
 - **Unsorted tabs** inbox for links you haven't filed yet.
 
 ### ⌨️ Keyboard first
-- **`Ctrl+Shift+K`** opens the popup from anywhere.
-- **`Ctrl+K`** (in the Session Manager) opens the **command palette**: find any tab in any workflow, switch workflows, or run any command.
+- **`Ctrl+Shift+K`** opens the **command palette on any website**, in the middle of the page (the page behind is dimmed): find any tab in any workflow, switch workflows, or run any command.
+- **`Ctrl+K`** opens the same command palette in the Session Manager.
 - **`Ctrl+Z`** undo · **`/`** search · **`Esc`** close.
 
 ### 🛟 Safety net
@@ -82,7 +82,7 @@ Install it from the [**Chrome Web Store**](https://chromewebstore.google.com/det
 5. Pin the extension so its button stays on the toolbar.
 
 ## 🚀 How to use
-1. Open a few tabs for something you're working on, click the extension icon (or press `Ctrl+Shift+K`) and choose **Save current**. Give it a name and an icon.
+1. Open a few tabs for something you're working on, click the extension icon and choose **Save current**. Give it a name and an icon.
 2. Click **New workflow** to start fresh on an empty tab — your first workflow is autosaved and closed.
 3. Click **Open** on any workflow to switch back. Your tabs return in the same order, with their tab groups.
 4. Click the **grid** button in the popup to open the **Session Manager** and organise everything with drag & drop.
@@ -103,6 +103,7 @@ Install it from the [**Chrome Web Store**](https://chromewebstore.google.com/det
 | `alarms` | Running the daily backup on time |
 | `favicon` | Showing website icons from Chrome's local cache |
 | `contextMenus` | The right-click menu on pages and links: **Send to** (saves the page into a workflow and closes the tab), **Copy to** (saves it, the tab stays open) and **Save link to** (saves a link without opening it). The menu only lists your workflow names; it reads nothing from the page except the address and title of the tab or link you right-clicked, and only when you pick an item |
+| `activeTab`, `scripting` | Showing the command palette on top of the page you're on when you press `Ctrl+Shift+K`. It works only on that tab, only when you press the shortcut, and reads nothing from the page |
 | `downloads` *(optional)* | Only requested if you choose to save backup files to your Downloads folder |
 
 ## 🗂️ Project structure
@@ -116,6 +117,7 @@ Install it from the [**Chrome Web Store**](https://chromewebstore.google.com/det
 | `popup.html/.css/.js` | The toolbar popup |
 | `manager.html/.css/.js` | The Session Manager (board, list, canvas, history, settings) |
 | `palette.js/.css` | The `Ctrl+K` command palette |
+| `page-palette.js/.css` | The same palette drawn on top of any website (`Ctrl+Shift+K`) |
 | `settings.js` | Default settings and shared helpers |
 | `theme.css/.js`, `icons.js` | Shared theme, colours and line icons |
 | `store-assets/` | Chrome Web Store screenshots and promo tiles (not part of the extension package) |

@@ -1,5 +1,5 @@
 // Shared settings (used by background, popup and manager). No DOM access here.
-const DEFAULT_SETTINGS = {
+var DEFAULT_SETTINGS = {
   // appearance
   theme: "system",          // "system" | "light" | "dark"
   accent: "mono",           // "mono" | "blue" | "violet" | "green" | "orange" | "rose"
@@ -15,6 +15,7 @@ const DEFAULT_SETTINGS = {
   syncInterval: 5,          // minutes between automatic syncs (gist / server / webdav)
   syncDelay: 0.5,           // minutes to wait after a change before syncing it
   syncApplyOnStartup: true, // on browser start, apply changes other browsers made to the tabs open here
+  syncLayout: true,         // also sync collapsed workflows, canvas positions / sizes and column width
   syncSettings: false,      // also sync these settings between browsers (encrypted, like workflows)
   // dividers
   dividerSleep: true,       // put divider tabs to sleep (discard) whenever they're not the tab you're on
@@ -41,11 +42,13 @@ const DEFAULT_SETTINGS = {
   pinnedScope: "window",    // with keepPinnedTabs: "window" (stay in their window) | "workflow" (copied into each
                             // workflow you open in a new window) | "every" (copied into every new browser window, also
                             // ones you open yourself) | "sync" (every window, and the same pinned tabs on all your browsers)
-  pinnedOnOpen: "ask"       // a workflow that still has pinned tabs saved in it: "ask" | "pin" | "unpin" | "remove"
+  pinnedOnOpen: "ask",      // a workflow that still has pinned tabs saved in it: "ask" | "pin" | "unpin" | "remove"
+  pinnedNoCopy: []          // links of pinned tabs that are never copied into other workflows / windows / browsers
 };
 
 // A workflow whose saved tabs include pinned ones (only matters while "Keep pinned tabs open" is on).
-const pinnedTabsIn = wf => ((wf && wf.windows) || []).flatMap(w => (w.tabs || []).filter(t => t.pinned));
+// A workflow that leaves out pinned tabs (wf.noPins) keeps its own pinned tabs, so it never counts.
+var pinnedTabsIn = wf => wf && wf.noPins ? [] : ((wf && wf.windows) || []).flatMap(w => (w.tabs || []).filter(t => t.pinned));
 
 async function getSettings() {
   const { settings = {} } = await chrome.storage.local.get("settings");
@@ -81,11 +84,11 @@ function switchNotice({ workflows = {}, activeWorkflowId = null }, s, target) {
 
 // Settings that stay in each browser even with "Sync settings" on: how this browser syncs,
 // and sizes that depend on the screen.
-const LOCAL_ONLY_SETTINGS = ["syncMethod", "syncSettings", "boardZoom", "boardWidth", "dividerTabWidth"];
+var LOCAL_ONLY_SETTINGS = ["syncMethod", "syncSettings", "syncLayout", "boardZoom", "boardWidth", "dividerTabWidth"];
 
 // Serialized so quick successive changes (e.g. theme then accent) never overwrite each other.
 // `settingsAt` = when a synced setting last changed (newest wins between browsers).
-let settingsWriteQueue = Promise.resolve();
+var settingsWriteQueue = Promise.resolve();
 function setSetting(key, value) {
   const run = settingsWriteQueue.then(async () => {
     const s = await getSettings();
@@ -98,4 +101,11 @@ function setSetting(key, value) {
   });
   settingsWriteQueue = run.catch(() => {});
   return run;
+}
+
+// Order of workflows everywhere (popup, Session Manager, palette, right-click menu): the place set with
+// "Reorder" in the popup, otherwise creation time. A new workflow (no place yet) goes to the end.
+function workflowOrder(a, b) {
+  const k = w => (typeof w.order === "number" ? w.order : (w.createdAt || 0));
+  return k(a) - k(b) || (a.createdAt || 0) - (b.createdAt || 0);
 }

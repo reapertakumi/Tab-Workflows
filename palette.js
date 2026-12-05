@@ -1,22 +1,32 @@
-// Command palette (Ctrl+K) in the Session Manager.
-// Needs icons.js (svgIcon, resolveIcon) and a page-level send(type, payload).
+// Command palette: Ctrl+K in the Session Manager, and Ctrl+Shift+K on any website (page-palette.js shows it
+// in a shadow root on top of the page). Needs icons.js (svgIcon, resolveIcon) and a send(type, payload).
+// Top-level names are `var`s: on a website this file can be injected again into the same page.
 //
 // openPalette({
 //   actions: [{ icon, title, sub?, keywords?, run }],   // commands
-//   openWorkflow(wf)                                    // how a workflow is opened / switched to
+//   openWorkflow(wf),                                   // how a workflow is opened / switched to
+//   onClose(),                                          // called when the palette closes (Esc, click outside, run)
+//   mount,                                              // where it goes (default: document.body)
+//   send                                                // message to the background (default: the page's send)
 // })
 
-let paletteEl = null;
+var paletteEl = null;
+var paletteOnClose = null;
 
 function closePalette() {
   if (paletteEl) { paletteEl.remove(); paletteEl = null; }
+  const fn = paletteOnClose;
+  paletteOnClose = null;
+  if (fn) try { fn(); } catch (e) { console.error(e); }
 }
 
 async function openPalette(opts = {}) {
   if (paletteEl) { paletteEl.querySelector("input").focus(); return; }
+  paletteOnClose = opts.onClose || null;
+  const sendMsg = opts.send || ((type, payload) => send(type, payload));
   const { workflows = {}, looseTabs = [], activeWorkflowId = null, openWindows = {} } =
     await chrome.storage.local.get(["workflows", "looseTabs", "activeWorkflowId", "openWindows"]);
-  const list = Object.values(workflows).sort((a, b) => a.createdAt - b.createdAt);
+  const list = Object.values(workflows).sort(workflowOrder);
   const openIds = new Set(Object.values(openWindows || {}));
   if (activeWorkflowId) openIds.add(activeWorkflowId);
 
@@ -38,7 +48,7 @@ async function openPalette(opts = {}) {
       sub: `${n} tab${n === 1 ? "" : "s"}${isOpen ? (wf.id === activeWorkflowId ? " · you’re here" : " · open") : ""}${wf.tags && wf.tags.length ? " · #" + wf.tags.join(" #") : ""}`,
       keywords: "open switch workflow " + (wf.note || ""),
       hint: wf.id === activeWorkflowId ? "" : isOpen ? "Show" : "Open",
-      run: () => { closePalette(); opts.openWorkflow ? opts.openWorkflow(wf) : send("openWorkflow", { id: wf.id }); }
+      run: () => { closePalette(); opts.openWorkflow ? opts.openWorkflow(wf) : sendMsg("openWorkflow", { id: wf.id }); }
     };
   }) });
   const tabItems = [];
@@ -47,7 +57,7 @@ async function openPalette(opts = {}) {
     title: t.name || t.title || t.url,
     sub: `${name} · ${host(t.url)}`,
     keywords: t.url,
-    run: async () => { await send("focusTab", { id: wf.id, win: wi, idx: ti }); done(); }
+    run: async () => { await sendMsg("focusTab", { id: wf.id, win: wi, idx: ti }); done(); }
   })));
   list.forEach(wf => addTabs(wf, wf.name));
   addTabs({ id: "__loose", windows: [{ tabs: looseTabs }] }, "Unsorted tabs");
@@ -75,7 +85,7 @@ async function openPalette(opts = {}) {
   paletteEl.className = "palette-backdrop";
   paletteEl.append(box);
   paletteEl.addEventListener("mousedown", e => { if (e.target === paletteEl) closePalette(); });
-  document.body.append(paletteEl);
+  (opts.mount || document.body).append(paletteEl);
 
   let flat = [];
   let active = 0;

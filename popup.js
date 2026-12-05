@@ -266,6 +266,31 @@ function confirmBox(wf, kind) {
   return box(notice.risky ? "warn" : "", notice.text, buttons);
 }
 
+// ---------- workflow "⋯" menu ----------
+let menuFor = null;          // id of the workflow whose menu is open
+let reordering = null;       // id of the workflow being moved up / down
+
+function closeMenu() { if (menuFor) { menuFor = null; render(); } }
+document.addEventListener("click", e => { if (menuFor && !e.target.closest(".pmenu, .more-btn")) closeMenu(); });
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  if (menuFor) { closeMenu(); e.preventDefault(); }
+  else if (reordering) { reordering = null; render(); e.preventDefault(); }
+});
+
+function workflowMenu(wf) {
+  const item = (iconName, label, fn, cls) => el("button", { className: "pmenu-item" + (cls ? " " + cls : ""), role: "menuitem",
+    html: svgIcon(iconName, 14) + `<span>${label}</span>`, on: { click: e => { e.stopPropagation(); menuFor = null; render(); fn(); } } });
+  const m = el("div", { className: "pmenu", role: "menu" }, [
+    item("edit", "Edit", () => openSheet("edit", { id: wf.id, name: wf.name, icon: resolveIcon(wf.icon), color: wf.color || "" })),
+    item("eye", "Hide", async () => { if (reordering === wf.id) reordering = null; await send("editWorkflow", { id: wf.id, hidden: true }); }),
+    item("sort", "Reorder", () => { reordering = wf.id; pendingConfirm = null; render(); }),
+    item("trash", "Delete", () => { pendingConfirm = { id: wf.id, kind: "delete" }; render(); }, "danger")
+  ]);
+  setTimeout(() => { const b = m.querySelector("button"); b && b.focus(); }, 0);
+  return m;
+}
+
 // ---------- list ----------
 function renderTabs(wf) {
   const ul = el("ul", { className: "tabs", "data-wf": wf.id });
@@ -289,11 +314,16 @@ function renderTabs(wf) {
           "aria-label": live ? "Close this tab" : "Remove from workflow", html: svgIcon("close", 11),
           on: { click: e => { e.stopPropagation(); send("removeTab", { id: wf.id, win: wi, idx: ti }); } } })
       ]);
-      ul.append(el("li", { title: t.url }, [
+      // Title or favicon: open the tab (switches to it if the workflow is open, else opens it in a new tab).
+      const label = t.name || t.title || t.url;
+      const openTab = e => { e.stopPropagation(); send("focusTab", { id: wf.id, win: wi, idx: ti }); window.close(); };
+      fav.classList.add("go");
+      fav.addEventListener("click", openTab);
+      ul.append(el("li", { title: t.title || t.name || t.url }, [
         slot,
         fav,
         t.pinned ? el("span", { html: svgIcon("pin", 12), style: "display:contents" }) : null,
-        el("span", { className: "t", textContent: t.name || t.title || t.url })
+        el("span", { className: "t go", textContent: label, on: { click: openTab } })
       ]));
     });
   });
@@ -344,13 +374,29 @@ function renderItem(wf) {
       : null,
     el("button", { className: "iconbtn open" + (isOpen ? " expanded" : ""), title: isOpen ? "Hide tabs" : "Show tabs",
       html: svgIcon("chevron", 16), on: { click: () => { isOpen ? expanded.delete(wf.id) : expanded.add(wf.id); render(); } } }),
-    el("button", { className: "iconbtn", title: "Rename / change icon", html: svgIcon("edit", 15),
-      on: { click: () => openSheet("edit", { id: wf.id, name: wf.name, icon: resolveIcon(wf.icon), color: wf.color || "" }) } }),
-    el("button", { className: "iconbtn danger", title: "Delete workflow", html: svgIcon("trash", 15),
-      on: { click: () => { pendingConfirm = { id: wf.id, kind: "delete" }; render(); } } })
+    el("span", { className: "more-wrap" }, [
+      el("button", { className: "iconbtn more-btn" + (menuFor === wf.id ? " on" : ""), title: "More", "aria-haspopup": "menu",
+        "aria-expanded": menuFor === wf.id ? "true" : "false", html: svgIcon("more", 16),
+        on: { click: e => { e.stopPropagation(); menuFor = menuFor === wf.id ? null : wf.id; render(); } } }),
+      menuFor === wf.id ? workflowMenu(wf) : null
+    ])
   ]);
 
-  return el("li", { className: "item" + (isActive ? " active" : "") + (isOpenWin && !isActive ? " open-elsewhere" : ""), "data-color": wf.color || null }, [
+  // Reorder mode: move up / down until "Done".
+  const visible = Object.values(state.workflows).filter(w => !w.hidden).sort(workflowOrder);
+  const pos = visible.findIndex(w => w.id === wf.id);
+  const move = dir => async e => { e.stopPropagation(); await send("reorderWorkflow", { id: wf.id, dir, visibleOnly: true }); };
+  const reorderBar = reordering === wf.id ? el("div", { className: "reorder-bar" }, [
+    el("span", { className: "reorder-lbl", textContent: "Move this workflow" }),
+    el("button", { className: "iconbtn up", title: "Move up", "aria-label": "Move up", html: svgIcon("chevron", 16),
+      disabled: pos <= 0, on: { click: move(-1) } }),
+    el("button", { className: "iconbtn", title: "Move down", "aria-label": "Move down", html: svgIcon("chevron", 16),
+      disabled: pos >= visible.length - 1, on: { click: move(1) } }),
+    el("button", { className: "btn sm primary", textContent: "Done", on: { click: () => { reordering = null; render(); } } })
+  ]) : null;
+
+  return el("li", { className: "item" + (isActive ? " active" : "") + (isOpenWin && !isActive ? " open-elsewhere" : "")
+      + (reordering === wf.id ? " reordering" : ""), "data-color": wf.color || null }, [
     el("div", { className: "item-head" }, [
       el("div", { className: "tile", html: svgIcon(resolveIcon(wf.icon), 18) }),
       el("div", { className: "item-main" }, [
@@ -363,7 +409,7 @@ function renderItem(wf) {
       right
     ]),
     pendingConfirm && pendingConfirm.id === wf.id ? confirmBox(wf, pendingConfirm.kind) : null,
-    foot,
+    reorderBar || foot,
     isOpen ? renderTabs(wf) : null
   ]);
 }
@@ -387,7 +433,7 @@ function render() {
   els.status.title = els.status.textContent;
 
   els.saveBtn.title = cur ? `Save your open tabs into “${cur.name}” now` : "Save your open tabs as a new workflow";
-  const list = Object.values(workflows).sort((a, b) => a.createdAt - b.createdAt);
+  const list = Object.values(workflows).filter(w => !w.hidden).sort(workflowOrder);
   els.count.textContent = list.length || "";
   // The list is rebuilt on every change (a tab loading, autosave…): keep every scroll position –
   // the page, the list and each workflow's open tab list – instead of jumping back to the top.
@@ -395,8 +441,14 @@ function render() {
   const outer = scrollers.map(n => n.scrollTop);
   const inner = {};
   for (const ul of els.list.querySelectorAll("ul.tabs[data-wf]")) if (ul.scrollTop) inner[ul.dataset.wf] = ul.scrollTop;
+  if (menuFor && !list.some(w => w.id === menuFor)) menuFor = null;
+  if (reordering && !list.some(w => w.id === reordering)) reordering = null;
   els.list.innerHTML = "";
   els.empty.classList.toggle("hidden", list.length > 0);
+  const hiddenN = Object.values(workflows).filter(w => w.hidden).length;
+  els.empty.textContent = hiddenN
+    ? `All your workflows are hidden. Show them again from the Session Manager (⋯ → Show in popup).`
+    : "No workflows yet. Save your current tabs or create a new workflow to get started.";
   for (const wf of list) els.list.append(renderItem(wf));
   for (const ul of els.list.querySelectorAll("ul.tabs[data-wf]")) if (inner[ul.dataset.wf]) ul.scrollTop = inner[ul.dataset.wf];
   scrollers.forEach((n, i) => { if (outer[i]) n.scrollTop = outer[i]; });
@@ -423,7 +475,6 @@ $("topRight").append(
 );
 els.newBtn.innerHTML = svgIcon("plus", 16) + "New workflow";
 els.saveBtn.innerHTML = svgIcon("save", 15) + "Save current";
-els.empty.textContent = "No workflows yet. Save your current tabs or create a new workflow to get started.";
 // "New workflow" goes straight to naming it – nothing to answer first.
 els.newBtn.addEventListener("click", () => {
   const active = state.workflows[state.activeWorkflowId];

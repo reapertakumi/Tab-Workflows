@@ -390,7 +390,9 @@ async function syncNow() {
   const device = await getDeviceId();
   const at = Date.now();
   // Tombstones: so a workflow deleted here is also deleted in the other profiles when they merge.
-  const b64 = await gzipB64(JSON.stringify({ v: 1, at, device, workflows, looseTabs, tombstones, ...(pinnedTabs ? { pinnedTabs } : {}) }));
+  const extra = {};
+  await addLayout(extra);
+  const b64 = await gzipB64(JSON.stringify({ v: 1, at, device, workflows, looseTabs, tombstones, ...extra, ...(pinnedTabs ? { pinnedTabs: syncablePins(pinnedTabs) } : {}) }));
   if (b64.length > SYNC_LIMIT) {
     const status = { ok: false, at, size: b64.length,
       error: "Your workflows are too big for Chrome sync (about 90 KB after compression). Daily backup files still work." };
@@ -463,7 +465,7 @@ async function syncPull({ mode = "merge" }) {
 
 // Push changes to sync about a minute after they happen (Chrome limits how often sync may be written).
 chrome.storage.onChanged.addListener((ch, area) => {
-  if (area !== "local" || !(ch.workflows || ch.looseTabs || ch.pinnedTabs)) return;
+  if (area !== "local" || !(ch.workflows || ch.looseTabs || ch.pinnedTabs || (ch.layoutAt && !ch.layoutRemote && settings.syncLayout))) return;
   if (settings.syncMethod === "chrome") chrome.alarms.create("sync-push", { delayInMinutes: 1 });
 });
 
@@ -558,13 +560,39 @@ async function buildSyncPayload() {
   const { workflows = {}, looseTabs = [], tombstones = {}, settingsAt = 0, pinnedTabs = null } =
     await chrome.storage.local.get(["workflows", "looseTabs", "tombstones", "settingsAt", "pinnedTabs"]);
   const payload = { v: 2, at: Date.now(), device: await getDeviceId(), workflows, looseTabs, tombstones };
-  if (pinnedTabs) payload.pinnedTabs = pinnedTabs;
+  if (pinnedTabs) payload.pinnedTabs = syncablePins(pinnedTabs);
   await addVersionInfo(payload);
+  await addLayout(payload);
   const s = await getSettings();
   if (s.syncSettings) { payload.settings = sharedSettings(s); payload.settingsAt = settingsAt; }
   else if (lastRemoteSettings) { payload.settings = lastRemoteSettings.settings; payload.settingsAt = lastRemoteSettings.settingsAt; }
   return payload;
 }
+// "Sync layout": collapsed workflows, canvas positions / sizes and column width. The newest change wins.
+let lastRemoteLayout = null;
+async function addLayout(payload) {
+  const { layoutAt = 0, canvas = null, collapsed = [] } = await chrome.storage.local.get(["layoutAt", "canvas", "collapsed"]);
+  const s = await getSettings();
+  if (s.syncLayout && layoutAt && (!lastRemoteLayout || layoutAt > lastRemoteLayout.at)) {
+    payload.layout = { at: layoutAt, pos: (canvas && canvas.pos) || {}, collapsed, boardWidth: s.boardWidth };
+  } else if (lastRemoteLayout) payload.layout = lastRemoteLayout;
+}
+
+async function mergeRemoteLayout(remote) {
+  lastRemoteLayout = (remote && remote.layout) || null;
+  const s = await getSettings();
+  if (!s.syncLayout || !lastRemoteLayout) return;
+  const { layoutAt = 0, canvas = null } = await chrome.storage.local.get(["layoutAt", "canvas"]);
+  const r = lastRemoteLayout;
+  if (r.at <= layoutAt) return;
+  const mine = canvas || { x: 0, y: 0, zoom: 1 };
+  syncApplying = true;
+  try {
+    await chrome.storage.local.set({ canvas: { ...mine, pos: { ...(mine.pos || {}), ...r.pos } },   // your pan and zoom stay
+      collapsed: r.collapsed || [], settings: { ...s, boardWidth: r.boardWidth || s.boardWidth }, layoutAt: r.at, layoutRemote: r.at });
+  } finally { setTimeout(() => { syncApplying = false; }, 200); }
+}
+
 // Synced settings seen in the last download: kept in the file even by a browser that doesn't sync settings.
 let lastRemoteSettings = null;
 
@@ -597,6 +625,7 @@ function tabShape(windows) {
 // updated (tabs closed, opened, moved), so the change isn't undone by this browser's next autosave.
 async function mergeRemote(remote) {
   await mergeRemoteSettings(remote);
+  await mergeRemoteLayout(remote);
   await checkVersions(remote);
   await mergeRemotePins(remote);
   if (remote && remote.workflows) {
@@ -634,31 +663,41 @@ async function mergeRemote(remote) {
 // Shared pinned tabs ("Keep pinned tabs open"): the newest set wins. It's always kept in the synced copy;
 // with "Every window, on all your browsers" a newer set from another browser also changes the pinned tabs
 // open here: missing ones open pinned in every window, ones unpinned or closed there close here.
+// Pinned tabs marked "Don't copy to other workflows" stay in this browser: they're left out of the synced
+// copy, and a newer set from another browser never closes them here.
+const syncablePins = p => ({ ...p, tabs: copyable(p.tabs) });
+
 async function mergeRemotePins(remote) {
   const r = remote && remote.pinnedTabs;
   if (!r || !Array.isArray(r.tabs)) return;
   const { pinnedTabs: l = null } = await chrome.storage.local.get("pinnedTabs");
   if (l && (l.at || 0) >= (r.at || 0)) return;
+  const remoteTabs = copyable(r.tabs);
+  const keepHere = ((l && l.tabs) || []).filter(t => noCopyPin(t.url) && !remoteTabs.some(x => x.url === t.url));
   syncApplying = true;
-  try { await chrome.storage.local.set({ pinnedTabs: { at: r.at || Date.now(), tabs: r.tabs } }); }
+  try { await chrome.storage.local.set({ pinnedTabs: { at: r.at || Date.now(), tabs: [...keepHere, ...remoteTabs] } }); }
   finally { setTimeout(() => { syncApplying = false; }, 200); }
   const s = await getSettings();
   if (!s.keepPinnedTabs || s.pinnedScope !== "sync") return;
-  const want = new Set(r.tabs.map(t => t.url));
+  const want = new Set(remoteTabs.map(t => t.url));
   const before = new Set(((l && l.tabs) || []).map(t => t.url));
   pauseAutosave();
   try {
     const wins = (await chrome.windows.getAll({ populate: true, windowTypes: ["normal"] })).filter(w => !w.incognito);
+    // Windows of workflows that leave pinned tabs out are left alone.
+    const { workflows = {}, activeWorkflowId = null } = await chrome.storage.local.get(["workflows", "activeWorkflowId"]);
+    const map = await getOpenWindows();
     const close = [];
     for (const w of wins) {
+      if (noPinsWf(workflows[ownerOf(w.id, map, activeWorkflowId)])) continue;
       const mine = (w.tabs || []).filter(t => {
         const url = t.url || t.pendingUrl;
         // Only close what was in the old shared set (so a tab you pinned here just now isn't lost).
-        return t.pinned && before.has(url) && !want.has(url);
+        return t.pinned && before.has(url) && !want.has(url) && !noCopyPin(url);
       });
-      await addPinnedTabs(w.id, r.tabs);
+      await addPinnedTabs(w.id, remoteTabs);
       // Never leave a window with nothing in it (closing its last tab would close the window).
-      if (mine.length && mine.length === (w.tabs || []).length && !r.tabs.length) {
+      if (mine.length && mine.length === (w.tabs || []).length && !remoteTabs.length) {
         await chrome.tabs.create({ windowId: w.id, active: true }).catch(() => {});
       }
       close.push(...mine.map(t => t.id));
@@ -780,7 +819,7 @@ async function syncMergeRemote({ remote = null } = {}) {
 // Sync shortly after changes (`syncDelay`), and every `syncInterval` minutes.
 chrome.storage.onChanged.addListener((ch, area) => {
   if (area !== "local" || syncApplying) return;
-  if (!(ch.workflows || ch.looseTabs || ch.tombstones || ch.pinnedTabs || (ch.settingsAt && settings.syncSettings))) return;
+  if (!(ch.workflows || ch.looseTabs || ch.tombstones || ch.pinnedTabs || (ch.layoutAt && settings.syncLayout) || (ch.settingsAt && settings.syncSettings))) return;
   if (AUTO_SYNC_METHODS.includes(settings.syncMethod)) {
     chrome.alarms.create("msync-soon", { delayInMinutes: Math.max(0.5, Number(settings.syncDelay) || DEFAULT_SETTINGS.syncDelay) });
   }
@@ -915,21 +954,70 @@ async function insertDividerTab({ text = "", color = "grey" } = {}) {
   return true;
 }
 
-chrome.commands && chrome.commands.onCommand.addListener(cmd => {
+chrome.commands && chrome.commands.onCommand.addListener((cmd, tab) => {
   if (cmd === "insert-divider") enqueue(() => insertDividerTab());
   if (cmd === "open-manager") focusOrOpenManager().catch(() => {});
+  if (cmd === "open-palette") openPagePalette(tab).catch(() => {});
 });
 
 // Shortcut: bring the Session Manager to the front (without reloading it), or open it in a new tab.
-async function focusOrOpenManager() {
+// view: "board" | "history" | "settings" – shown without reloading the page. Returns the tab.
+async function focusOrOpenManager(view = "") {
   const tabs = await chrome.tabs.query({});
   const existing = tabs.find(t => (t.url || t.pendingUrl || "").startsWith(MANAGER_URL));
+  const url = MANAGER_URL + (view ? "#" + view : "");
   if (existing) {
-    await chrome.tabs.update(existing.id, { active: true });
+    await chrome.tabs.update(existing.id, view ? { active: true, url } : { active: true });
     await chrome.windows.update(existing.windowId, { focused: true });
-  } else {
-    await chrome.tabs.create({ url: MANAGER_URL });
+    return existing;
   }
+  return chrome.tabs.create({ url });
+}
+
+// ======================= Command palette on any website (Ctrl+Shift+K) =======================
+// Like the Visual Tab Switcher, the palette is drawn straight into the page you're on (page-palette.js), in a
+// closed shadow root on top of everything: the page is dimmed (a see-through dark layer, no blur) and the
+// palette sits in the middle of the screen. No frame, so nothing white ever shows. The shortcut gives Tab
+// Workflows access to just that tab for the moment (activeTab), so no access to your websites is needed.
+// Pages extensions can't reach (chrome:// pages, the Web Store, the New Tab page) get the Session
+// Manager's palette instead.
+const PAGE_PALETTE_FILES = ["settings.js", "icons.js", "palette.js", "page-palette.js"];
+
+// theme.css + palette.css + page-palette.css, made to work inside a shadow root (:root → :host).
+let pagePaletteCssText = null;
+async function pagePaletteCss() {
+  if (pagePaletteCssText) return pagePaletteCssText;
+  const parts = await Promise.all(["theme.css", "palette.css", "page-palette.css"]
+    .map(f => fetch(chrome.runtime.getURL(f)).then(r => r.text())));
+  pagePaletteCssText = parts.join("\n")
+    .replace(/:root((?:\[[^\]]*\]|:not\([^)]*\))+)/g, ":host($1)")
+    .replace(/:root\b/g, ":host");
+  return pagePaletteCssText;
+}
+
+async function openPagePalette(tab) {
+  if (!tab || tab.id === undefined || tab.id < 0) [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (!tab) return managerAction({ action: "palette" });
+  if ((tab.url || tab.pendingUrl || "").startsWith(MANAGER_URL)) return managerAction({ action: "palette" });
+  const target = { tabId: tab.id };
+  try {
+    const [css, s] = await Promise.all([pagePaletteCss(), getSettings()]);
+    // The scripts go in once per page (again after an extension update).
+    const [check] = await chrome.scripting.executeScript({ target,
+      func: () => typeof window.__twPaletteToggle === "function" && !!(globalThis.chrome && chrome.runtime && chrome.runtime.id) });
+    if (!check || !check.result) await chrome.scripting.executeScript({ target, files: PAGE_PALETTE_FILES });
+    await chrome.scripting.executeScript({ target, func: (c, st) => window.__twPaletteToggle(c, st), args: [css, s] });
+  } catch (_) {
+    await managerAction({ action: "palette" });
+  }
+}
+
+// A palette command that needs the Session Manager: bring it up (on `view`) and have it run `action` there.
+// (newWorkflow | newTab | search | syncSettings | syncNow | exportAll | palette)
+async function managerAction({ action = "", view = "" } = {}) {
+  const tab = await focusOrOpenManager(view);
+  if (action && tab) await chrome.storage.session.set({ managerAction: { action, tabId: tab.id, at: Date.now() } });
+  return true;
 }
 
 // ======================= Backup copies of each workflow =======================
@@ -1031,8 +1119,13 @@ async function addVersionInfo(payload) {
   const me = await getDeviceId();
   const devices = { ...(lastRemoteVersions.devices || {}) };
   const prev = devices[me];
-  devices[me] = prev && prev.version === MY_VERSION ? prev : { version: MY_VERSION, browser: browserName(), at: Date.now() };
+  // "last synced" is refreshed at most every 30 minutes, so an idle sync doesn't upload every time.
+  const now = Date.now();
+  devices[me] = prev && prev.version === MY_VERSION && prev.os && now - (prev.seen || 0) < 30 * 60e3 ? prev
+    : { version: MY_VERSION, browser: browserName(), os: (navigator.userAgentData && navigator.userAgentData.platform) || "",
+        at: (prev && prev.at) || now, seen: now };
   payload.devices = devices;
+  await chrome.storage.local.set({ syncDevices: devices });
   const notes = lastRemoteVersions.notes;
   if (!notes || cmpVersion(MY_VERSION, notes.version) > 0) {
     const text = await myChangelog();
