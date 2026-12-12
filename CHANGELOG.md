@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.7
+
+### Added
+* **Backups on your sync storage.** With sync through a shared folder, GitHub Gist, your own server or WebDAV, every backup is also saved there, encrypted with your sync passphrase, next to the sync file (GitHub Gist: in a second private gist). Settings → Backups → Show lists them, and each one can be restored in any browser that syncs there. If another browser has just made a backup, an automatic one is skipped, so they don't pile up. Turn it off with "Also back up to your sync storage".
+* **Choose how often backups are made and how many are kept.** Settings → Backups has "Back up every" (1 hour to 1 week, default 1 day) and "Keep" (3 to 50, default 10). Older backups are deleted, both in this browser and on your sync storage.
+* **Restore a backup from a file.** Settings → Backups → Restore from a file takes a backup from your computer: one saved to Downloads, a downloaded backup, an export, or an encrypted backup copied from your sync storage. If it was encrypted with another passphrase, you're asked for it. Like every restore, it can be undone.
+* **Remove a browser from sync.** Under Connected browsers, every other browser has a Remove button. The next time that browser syncs, it stops syncing and forgets its login, and its Sync page says why. Its workflows stay there, and you can connect it again any time.
+* **More detailed History.** Recent changes now say what happened, for example "Moved “anthropics/skills” from “Work” to “Research”", "Copied …", "Removed 3 tabs from …", "Deleted “Work” (12 tabs)" or "Renamed … to …". Entries that involve tabs, such as closing a tab group, removing, moving or copying tabs, or deleting a workflow, have a small arrow next to the label that shows those tabs; each one opens on click.
+
+### Changed
+* WebDAV: access is now asked for the exact address and port. A new address on the same computer with another port (e.g. :9999 instead of :8086) now asks again instead of saying it's already allowed.
+* The popup keeps room for its scrollbar from the start, so it no longer shifts sideways when you have 6 or more workflows.
+
 ## 1.0.6
 
 ### Added

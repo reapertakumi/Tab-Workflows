@@ -83,7 +83,8 @@ async function sendToWorkflow(info, tab) {
     if (ownerOf(tab.windowId, openWindows, activeWorkflowId) === id) return flashBadge("•", "#8b8d98", tabId);
   }
 
-  await pushHistory(`${isLink ? "Save a link" : move ? "Send a tab" : "Copy a tab"} to “${wf.name}”`);
+  const histTab = { url, title: isLink ? (info.linkText || info.selectionText || "") : (tab && tab.title) || "" };
+  await pushHistory({ label: `${isLink ? "Saved the link" : move ? "Sent" : "Copied"} “${tabTitle(histTab)}” to “${wf.name}”`, tabs: histTabs([histTab]) });
   await addTab({
     id, win: 0, url,
     title: isLink ? (info.linkText || info.selectionText || "") : (tab && tab.title) || "",

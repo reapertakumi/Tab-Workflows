@@ -121,7 +121,7 @@ async function rememberPassphrase(passphrase) {
 // identifiers (the gist's id, the shared folder's name) have to be used as they are, so they can't be
 // hashed. They're encrypted (AES-256-GCM) with a random key made in this browser, kept in IndexedDB as a
 // non-exportable key – storage only ever holds "enc1:…". They're decrypted in memory, only when needed.
-const SECRET_FIELDS = ["gistToken", "webdavUser", "webdavPass", "webdavUrl", "serverUrl", "gistId", "folderName"];
+const SECRET_FIELDS = ["gistToken", "webdavUser", "webdavPass", "webdavUrl", "serverUrl", "gistId", "gistBackupId", "folderName"];
 
 async function deviceKey() {
   let k = await secretKeyGet("device");
@@ -210,4 +210,31 @@ async function openSyncStored(text, cfg, passphrase = "") {
   try { plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: scUnB64(env.iv) }, key, scUnB64(env.data)); }
   catch (_) { throw new Error("Wrong passphrase – it has to be the same in every browser."); }
   return JSON.parse(await scGunzip(new Uint8Array(plain)));
+}
+
+// ======================= Backups on your sync storage =======================
+// Next to the sync file, as tab-workflows-backup-2026-12-09T14-30-00.json (UTC), encrypted like it. The time is
+// also kept in the file, unencrypted, so a list can be shown without decrypting every backup.
+const BACKUP_PREFIX = "tab-workflows-backup-";
+const backupFileName = at => BACKUP_PREFIX + new Date(at).toISOString().slice(0, 19).replace(/:/g, "-") + ".json";
+function backupFileTime(name) {
+  const m = String(name || "").match(/^tab-workflows-backup-(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)\.json$/);
+  return m ? Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}Z`) : 0;
+}
+async function sealBackup(data, cfg, at) {
+  const env = JSON.parse(await sealSyncStored(data, cfg));
+  return JSON.stringify({ ...env, kind: "backup", at });
+}
+
+// Save one backup to a store and delete the oldest beyond `keep`.
+//   store: { list() → [{ name, at }], put(name, text), remove?(names), nameFor?(have, keep, at) }
+//   minGapMs: skip when the newest backup there (from any browser) is younger than that – automatic backups.
+async function uploadBackupTo(store, data, cfg, { keep = 10, minGapMs = 0, at = Date.now() } = {}) {
+  const have = (await store.list()).sort((a, b) => b.at - a.at);
+  if (minGapMs && have[0] && at - have[0].at < minGapMs) return { skipped: true, count: have.length };
+  const name = await (store.nameFor ? store.nameFor(have, keep, at) : backupFileName(at));
+  await store.put(name, await sealBackup(data, cfg, at));
+  const extra = have.filter(x => x.name !== name).slice(Math.max(0, keep - 1));
+  if (extra.length && store.remove) await store.remove(extra.map(x => x.name));
+  return { uploaded: name, count: Math.min(keep, have.filter(x => x.name !== name).length + 1) };
 }

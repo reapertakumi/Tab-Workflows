@@ -1519,7 +1519,8 @@ const handlers = {
     const { backups = [] } = await chrome.storage.local.get("backups");
     return backups[0] ? downloadBackup(JSON.stringify(backups[0].data), backups[0].data.createdAt) : false;
   },
-  restoreBackup, deleteBackup, syncNow, syncInfo, syncPull, multiSyncNow, syncMergeRemote,
+  restoreBackup, deleteBackup, syncNow, syncInfo, syncPull, multiSyncNow, syncMergeRemote, kickDevice,
+  listRemoteBackups, restoreRemoteBackup,
   saveNow: () => saveNow()
 };
 

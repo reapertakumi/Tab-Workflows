@@ -1,6 +1,8 @@
 /* colour tokens + scrollbars live in theme.css */
 * { box-sizing: border-box; }
-html { overflow-x: hidden; }
+/* Space for the scrollbar is kept from the start, so the popup doesn't shift sideways when a long
+   list (about 6+ workflows) makes it scroll once the list has loaded. */
+html { overflow-x: hidden; scrollbar-gutter: stable; }
 body {
   margin: 0;
   width: 370px;

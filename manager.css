@@ -802,3 +802,23 @@ body.selecting .fav-slot > img, body.selecting .fav-slot > .fav { opacity: 0; tr
 .tab-row.shared-pin:hover .tab-text { opacity: 1; }
 body.selecting .tab-row.shared-pin { cursor: default; }
 .tab-row.shared-pin.no-copy .pin { opacity: .4; }
+
+/* History: entries that list tabs */
+.hist-label { display: flex; align-items: center; gap: 4px; }
+.hist-label > span { min-width: 0; overflow-wrap: anywhere; }
+.hist-toggle { flex: none; width: 20px; height: 20px; padding: 0; border: none; border-radius: 5px; background: transparent;
+  color: var(--muted); display: grid; place-items: center; cursor: pointer; }
+.hist-toggle:hover { background: var(--hover); color: var(--fg); }
+.hist-toggle svg { transform: rotate(-90deg); transition: transform .15s; }
+.hist-toggle.open svg { transform: none; }
+.hist-tabs { list-style: none; margin: 8px 0 2px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px;
+  display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow-y: auto; }
+.hist-tabs li { display: flex; align-items: center; gap: 8px; font-size: 12.5px; min-width: 0; }
+.hist-tabs img, .hist-tabs .fav { width: 14px; height: 14px; flex: none; border-radius: 3px; }
+.hist-tabs a, .hist-tabs li > span:not(.fav):not(.hist-host) { color: var(--fg); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.hist-tabs a:hover { text-decoration: underline; }
+.hist-host { color: var(--muted); font-size: 11.5px; white-space: nowrap; flex: none; margin-left: auto; padding-left: 8px; }
+@media (prefers-reduced-motion: reduce) { .hist-toggle svg { transition: none; } }
+.dialog .pass-input { display: block; width: 100%; height: 38px; margin-bottom: 12px; padding: 0 12px; border-radius: 9px;
+  border: 1px solid var(--border); background: var(--bg); color: var(--fg); font: inherit; box-sizing: border-box; }
+.dialog .pass-input:focus { outline: none; border-color: var(--primary); }

@@ -11,6 +11,9 @@ var DEFAULT_SETTINGS = {
   reduceMotion: false,      // turn off animations and sliding highlights (the system setting is always respected too)
   // backups
   backupMode: "local",      // "off" | "local" (keep last backups inside Tab Workflows) | "file" (also save to Downloads)
+  backupInterval: 24,       // hours between automatic backups
+  backupKeep: 10,           // how many backups are kept (in this browser, and on the sync storage)
+  backupToSync: true,       // also save backups (encrypted) next to the sync file: folder / gist / server / webdav
   syncMethod: "off",        // "off" | "chrome" (Chrome profile) | "folder" | "gist" | "server" | "webdav"
   syncInterval: 5,          // minutes between automatic syncs (gist / server / webdav)
   syncDelay: 0.5,           // minutes to wait after a change before syncing it

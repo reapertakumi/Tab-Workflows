@@ -28,16 +28,18 @@ const WebDAV = (() => {
     return "Basic " + btoa(s);
   }
 
-  // The access to ask the browser for, for an address: exactly it (port included, e.g. :8086) and its host on any
-  // port – and for http:// also https://, where a redirect would go.
+  // The access to ask the browser for, for an address: exactly its host and port (e.g. 192.168.1.218:8086), so
+  // another port on the same host is asked for again. For http:// also https:// on that port and on 443, where
+  // a redirect to https usually goes. (A pattern without a port would match every port of the host.)
   function accessPatterns(urls) {
     const out = new Set();
     for (const u of [].concat(urls)) {
       try {
         const x = new URL(u);
-        out.add(`${x.protocol}//${x.host}/*`);
-        out.add(`${x.protocol}//${x.hostname}/*`);
-        if (x.protocol === "http:") { out.add(`https://${x.host}/*`); out.add(`https://${x.hostname}/*`); }
+        if (!/^https?:$/.test(x.protocol)) continue;
+        const port = x.port || (x.protocol === "https:" ? "443" : "80");
+        out.add(`${x.protocol}//${x.hostname}:${port}/*`);
+        if (x.protocol === "http:") { out.add(`https://${x.hostname}:${port}/*`); out.add(`https://${x.hostname}:443/*`); }
       } catch (_) {}
     }
     return [...out];
@@ -138,5 +140,43 @@ const WebDAV = (() => {
     if (!r.ok) throw new Error(await explain(r, at, "saving the sync file", fileOf(conn.url)));
   }
 
-  return { folderOf, fileOf, accessPatterns, check, read, write };
+  // Other files in the sync folder (the backups). Names only, no folders.
+  const inFolder = (conn, name) => folderOf(conn.url) + encodeURIComponent(name);
+
+  async function list(conn) {
+    const folder = folderOf(conn.url);
+    const { r, at } = await request(conn, folder, "PROPFIND", {
+      headers: { Depth: "1", "Content-Type": "application/xml; charset=utf-8" },
+      body: '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>' });
+    if (r.status === 404) return [];
+    if (!r.ok) throw new Error(await explain(r, at, "listing the folder", folder));
+    const xml = await r.text();
+    const names = [];
+    for (const m of xml.matchAll(/<(?:[\w-]+:)?href[^>]*>([^<]*)<\/(?:[\w-]+:)?href>/gi)) {
+      let h = m[1].trim().replace(/&amp;/g, "&");
+      try { h = decodeURIComponent(h); } catch (_) {}
+      const name = h.replace(/\/+$/, "").split("/").pop();
+      if (name) names.push(name);
+    }
+    return names;
+  }
+  async function getFile(conn, name) {
+    const url = inFolder(conn, name);
+    const { r, at } = await request(conn, url, "GET");
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(await explain(r, at, "reading a backup", url));
+    return r.text();
+  }
+  async function putFile(conn, name, text) {
+    const url = inFolder(conn, name);
+    const { r, at } = await request(conn, url, "PUT", { headers: { "Content-Type": "application/json" }, body: text });
+    if (!r.ok) throw new Error(await explain(r, at, "saving a backup", url));
+  }
+  async function removeFile(conn, name) {
+    const url = inFolder(conn, name);
+    const { r, at } = await request(conn, url, "DELETE");
+    if (!r.ok && r.status !== 404) throw new Error(await explain(r, at, "deleting an old backup", url));
+  }
+
+  return { folderOf, fileOf, accessPatterns, check, read, write, list, getFile, putFile, removeFile };
 })();

@@ -85,7 +85,7 @@ async function onGroupRemoved(group) {
   const label = `Close group “${found.g.title || "Unnamed group"}” (${found.tabs.length} tab${found.tabs.length === 1 ? "" : "s"}) in “${found.wf.name}”`;
   await enqueue(async () => {
     const { history = [] } = await chrome.storage.local.get("history");
-    history.unshift({ at: Date.now(), label, workflows: before.workflows, looseTabs: before.looseTabs });
+    history.unshift({ at: Date.now(), label, tabs: histTabs(found.tabs), workflows: before.workflows, looseTabs: before.looseTabs });
     await chrome.storage.local.set({ history: history.slice(0, await historyMax()) });
   });
 }
@@ -108,44 +108,104 @@ async function historyMax() {
 const UNDOABLE = new Set([
   "deleteWorkflow", "removeTab", "removeTabs", "moveTab", "moveTabs", "setTabPinned", "clearWorkflow", "dedupeWorkflow",
   "sortWorkflow", "editTab", "editWorkflow", "addTab", "createEmptyWorkflow", "importWorkflows",
-  "clearAllData", "restoreFromTrash", "restoreBackup", "addDivider", "editDivider", "removeLabel", "restoreWorkflowCopy"
+  "clearAllData", "restoreFromTrash", "restoreBackup", "restoreRemoteBackup", "addDivider", "editDivider", "removeLabel", "restoreWorkflowCopy"
 ]);
+
+// What a History entry says: { label, tabs } – `tabs` (title + link) can be shown under the entry.
+const HISTORY_TABS_MAX = 60;
+const histHost = url => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch (_) { return url || ""; } };
+const tabTitle = t => (t && (t.name || t.title || histHost(t.url))) || "a tab";
+const histTabs = tabs => (tabs || []).filter(Boolean).slice(0, HISTORY_TABS_MAX).map(t => ({ t: tabTitle(t), u: t.url || "" }));
+const tabsOf = wf => ((wf && wf.windows) || []).flatMap(w => w.tabs || []);
+const tabAt = (wf, win, idx) => wf && wf.windows && wf.windows[win] && wf.windows[win].tabs[idx];
 
 async function undoLabel(type, p) {
   const { workflows } = await loadState();
   const n = id => (workflows[id] ? `“${workflows[id].name}”` : "a workflow");
   const k = (x, w) => `${x} ${w}${x === 1 ? "" : "s"}`;
+  const q = t => `“${tabTitle(t)}”`;
+  const entry = (label, tabs) => (tabs && tabs.length ? { label, tabs: histTabs(tabs) } : label);
   switch (type) {
-    case "deleteWorkflow": return `Delete ${n(p.id)}`;
-    case "removeTab": return `Remove a tab from ${n(p.id)}`;
-    case "removeTabs": return `Remove ${k((p.items || []).length, "tab")} from ${n(p.id)}`;
-    case "moveTab":
-      if (p.copy) return `Copy a tab to ${n(p.to.id)}`;
-      return p.from.id === p.to.id ? `Reorder tabs in ${n(p.from.id)}` : `Move a tab to ${n(p.to.id)}`;
-    case "moveTabs": return `${p.copy ? "Copy" : "Move"} ${k((p.items || []).length, "tab")} to ${n(p.toId)}`;
-    case "clearWorkflow": return `Remove all tabs from ${n(p.id)}`;
-    case "dedupeWorkflow": return `Remove duplicates in ${n(p.id)}`;
-    case "sortWorkflow": return `Sort ${n(p.id)}`;
-    case "editTab": return `Edit a tab in ${n(p.id)}`;
-    case "setTabPinned": return `${p.pinned ? "Pin" : "Unpin"} a tab in ${n(p.id)}`;
-    case "editWorkflow": return `Edit ${n(p.id)}`;
-    case "addTab": return `Add a tab to ${n(p.id)}`;
-    case "createEmptyWorkflow": return `Create “${p.name || "Untitled"}”`;
-    case "importWorkflows": return "Import workflows";
-    case "clearAllData": return "Delete everything";
-    case "restoreFromTrash": return "Restore from trash";
-    case "restoreBackup": return "Restore a backup";
-    case "addDivider": return `Add a divider to ${n(p.id)}`;
-    case "editDivider": return `Edit a divider in ${n(p.id)}`;
-    case "removeLabel": return `Remove a divider from ${n(p.id)}`;
-    case "restoreWorkflowCopy": return `Restore a backup copy of ${n(p.id)}`;
+    case "deleteWorkflow": { const t = tabsOf(workflows[p.id]); return entry(`Deleted ${n(p.id)} (${k(t.length, "tab")})`, t); }
+    case "removeTab": { const t = tabAt(workflows[p.id], p.win, p.idx); return entry(`Removed ${q(t)} from ${n(p.id)}`, [t]); }
+    case "removeTabs": {
+      const t = (p.items || []).map(it => tabAt(workflows[p.id], it.win, it.idx));
+      return entry(`Removed ${k(t.length, "tab")} from ${n(p.id)}`, t);
+    }
+    case "moveTab": {
+      const t = tabAt(workflows[p.from.id], p.from.win, p.from.idx);
+      if (p.copy) return entry(`Copied ${q(t)} from ${n(p.from.id)} to ${n(p.to.id)}`, [t]);
+      return entry(p.from.id === p.to.id ? `Moved ${q(t)} within ${n(p.from.id)}` : `Moved ${q(t)} from ${n(p.from.id)} to ${n(p.to.id)}`, [t]);
+    }
+    case "moveTabs": {
+      const t = (p.items || []).map(it => tabAt(workflows[p.fromId], it.win, it.idx));
+      const what = t.length === 1 ? q(t[0]) : k(t.length, "tab");
+      if (p.fromId === p.toId) return entry(`Moved ${what} within ${n(p.fromId)}`, t);
+      return entry(`${p.copy ? "Copied" : "Moved"} ${what} from ${n(p.fromId)} to ${n(p.toId)}`, t);
+    }
+    case "clearWorkflow": { const t = tabsOf(workflows[p.id]); return entry(`Removed all ${k(t.length, "tab")} from ${n(p.id)}`, t); }
+    case "dedupeWorkflow": {
+      const seen = new Set(), dup = [];
+      for (const t of tabsOf(workflows[p.id])) { const key = (t.url || "").replace(/#.*$/, ""); if (seen.has(key)) dup.push(t); else seen.add(key); }
+      return entry(dup.length ? `Removed ${k(dup.length, "duplicate")} from ${n(p.id)}` : `Removed duplicates in ${n(p.id)}`, dup);
+    }
+    case "sortWorkflow": return `Sorted ${n(p.id)} by ${p.by === "site" ? "site" : "title"}`;
+    case "editTab": {
+      const t = tabAt(workflows[p.id], p.win, p.idx);
+      const after = { ...(t || {}), name: p.name, url: p.url || (t && t.url) };
+      if (t && p.url && p.url !== t.url) return entry(`Changed the link of ${q(t)} in ${n(p.id)}`, [t, after]);
+      if (t && p.name !== undefined && (p.name || "") !== (t.name || "")) return entry(`Renamed ${q(t)} to “${p.name || t.title || histHost(t.url)}” in ${n(p.id)}`, [after]);
+      return entry(`Edited ${q(t)} in ${n(p.id)}`, [t]);
+    }
+    case "setTabPinned": { const t = tabAt(workflows[p.id], p.win, p.idx); return entry(`${p.pinned ? "Pinned" : "Unpinned"} ${q(t)} in ${n(p.id)}`, [t]); }
+    case "editWorkflow": {
+      const wf = workflows[p.id];
+      if (wf && p.name && p.name !== wf.name) return `Renamed ${n(p.id)} to “${p.name}”`;
+      if (p.hidden !== undefined) return `${p.hidden ? "Hid" : "Showed"} ${n(p.id)}`;
+      if (p.icon && wf && p.icon !== wf.icon) return `Changed the icon of ${n(p.id)}`;
+      if (p.color !== undefined && wf && p.color !== (wf.color || "")) return `Changed the colour of ${n(p.id)}`;
+      if (p.tags !== undefined) return `Changed the tags of ${n(p.id)}`;
+      if (p.note !== undefined) return `Edited the note of ${n(p.id)}`;
+      return `Edited ${n(p.id)}`;
+    }
+    case "addTab": { const t = { url: p.url, name: p.name, title: p.title }; return entry(`Added ${q(t)} to ${n(p.id)}`, [t]); }
+    case "createEmptyWorkflow": return `Created “${p.name || "Untitled"}”`;
+    case "importWorkflows": {
+      const wfs = p.workflows || [];
+      return entry(`Imported ${k(wfs.length, "workflow")}`, wfs.map(w => ({ name: `${w.name || "Untitled"} (${k(tabsOf(w).length, "tab")})`, url: "" })));
+    }
+    case "clearAllData": return entry(`Deleted everything (${k(Object.keys(workflows).filter(id => id !== LOOSE).length, "workflow")})`,
+      Object.values(workflows).filter(w => w.id !== LOOSE).map(w => ({ name: `${w.name} (${k(tabsOf(w).length, "tab")})`, url: "" })));
+    case "restoreFromTrash": {
+      const { trash = [] } = await chrome.storage.local.get("trash");
+      const e = trash.find(x => x.id === p.id);
+      if (!e) return "Restored from the trash";
+      if (e.kind === "workflow") return entry(`Restored “${e.workflow.name}” from the trash`, tabsOf(e.workflow));
+      return entry(`Restored ${e.tabs.length === 1 ? q(e.tabs[0]) : k(e.tabs.length, "tab")} to “${e.fromName || "a workflow"}” from the trash`, e.tabs);
+    }
+    case "restoreBackup": {
+      const { backups = [] } = await chrome.storage.local.get("backups");
+      const b = backups.find(x => x.id === p.id);
+      return b ? `Restored the backup from ${new Date(b.at).toLocaleString()}` : "Restored a backup";
+    }
+    case "restoreRemoteBackup": {
+      if (p.file) return `Restored a backup from the file “${p.file}”`;
+      const at = backupFileTime(p.name);
+      return at ? `Restored the synced backup from ${new Date(at).toLocaleString()}` : "Restored a synced backup";
+    }
+    case "addDivider": return `Added the divider “${p.text || "—"}” to ${n(p.id)}`;
+    case "editDivider": return `Edited a divider in ${n(p.id)}` + (p.text ? ` (now “${p.text}”)` : "");
+    case "removeLabel": return `Removed a divider from ${n(p.id)}`;
+    case "restoreWorkflowCopy": return `Restored a backup copy of ${n(p.id)}`;
     default: return "Change";
   }
 }
 
-async function pushHistory(label) {
+// `entry`: the label, or { label, tabs } from undoLabel.
+async function pushHistory(entry) {
+  const { label, tabs = null } = typeof entry === "string" ? { label: entry } : entry;
   const { workflows = {}, looseTabs = [], history = [] } = await chrome.storage.local.get(["workflows", "looseTabs", "history"]);
-  history.unshift({ at: Date.now(), label, workflows, looseTabs });
+  history.unshift({ at: Date.now(), label, ...(tabs && tabs.length ? { tabs } : {}), workflows, looseTabs });
   await chrome.storage.local.set({ history: history.slice(0, await historyMax()) });
 }
 
@@ -272,7 +332,10 @@ async function purgeOldTrash() {
 }
 
 // ======================= Backups =======================
-const BACKUPS_MAX = 10;
+// Every `backupInterval` hours (and on "Back up now"), a copy of all workflows is kept here – the newest
+// `backupKeep` – and, with `backupToSync`, also encrypted next to the sync file (see remote backups below).
+const backupKeep = s => Math.max(1, Math.min(100, Number(s.backupKeep) || DEFAULT_SETTINGS.backupKeep));
+const backupGapMs = s => Math.max(1, Number(s.backupInterval) || DEFAULT_SETTINGS.backupInterval) * 3600e3 - 10 * 60e3;
 
 function bytesToB64(bytes) {
   let s = "";
@@ -287,10 +350,12 @@ async function makeBackup({ auto = false, download = false } = {}) {
   const createdAt = new Date().toISOString();
   const data = { app: "tab-workflows", version: 1, kind: "backup", createdAt, workflows: Object.values(workflows), looseTabs, settings: st };
   const json = JSON.stringify(data);
-  backups.unshift({ id: newId(), at: Date.now(), auto, size: json.length, count: Object.keys(workflows).length, data });
-  await chrome.storage.local.set({ backups: backups.slice(0, BACKUPS_MAX), lastBackupAt: Date.now() });
   const s = await getSettings();
+  backups.unshift({ id: newId(), at: Date.now(), auto, size: json.length, count: Object.keys(workflows).length, data });
+  await chrome.storage.local.set({ backups: backups.slice(0, backupKeep(s)), lastBackupAt: Date.now() });
   if (download || (auto && s.backupMode === "file")) await downloadBackup(json, createdAt);
+  // To the sync storage: not awaited, so other changes don't wait for the network.
+  if (s.backupToSync) remoteBackup(data, { auto }).catch(() => {});
   return true;
 }
 
@@ -309,9 +374,12 @@ async function restoreBackup({ id }) {
   const { backups = [] } = await chrome.storage.local.get("backups");
   const b = backups.find(x => x.id === id);
   if (!b) throw new Error("Backup not found");
+  return restoreBackupData(b.data);
+}
+async function restoreBackupData(data) {
   const workflows = {};
-  for (const wf of b.data.workflows || []) workflows[wf.id || newId()] = wf;
-  await restoreState(workflows, b.data.looseTabs || []);
+  for (const wf of (data && data.workflows) || []) workflows[wf.id || newId()] = wf;
+  await restoreState(workflows, (data && data.looseTabs) || []);
   return Object.keys(workflows).length;
 }
 
@@ -320,15 +388,170 @@ async function deleteBackup({ id }) {
   await chrome.storage.local.set({ backups: backups.filter(x => x.id !== id) });
 }
 
-// Checked every hour; makes one automatic backup per day.
+// Checked every hour; makes an automatic backup every `backupInterval` hours.
 async function autoBackup() {
   await purgeOldTrash();
   const s = await getSettings();
   if (s.backupMode === "off") return;
   const { lastBackupAt = 0, workflows = {} } = await chrome.storage.local.get(["lastBackupAt", "workflows"]);
   if (!Object.keys(workflows).length) return;
-  if (Date.now() - lastBackupAt < 20 * 3600e3) return;
+  if (Date.now() - lastBackupAt < backupGapMs(s)) return;
   await makeBackup({ auto: true });
+}
+
+// ---- backups on the sync storage ----
+// gist: a second private gist ("Tab Workflows backups"), so syncing doesn't download the backups every time.
+// server: no list or delete there, so `backupKeep` fixed slots (named from the passphrase like the sync file)
+// are overwritten in turn. folder: done by the Session Manager page (folders need a page).
+async function sha256Hex(text) {
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+const GIST_BACKUP_DESC = "Tab Workflows backups (encrypted)";
+
+const BACKUP_STORES = {
+  webdav(cfg) {
+    if (!cfg.webdavUrl) throw new Error("Add your WebDAV folder address first.");
+    const conn = { url: cfg.webdavUrl, user: cfg.webdavUser, pass: cfg.webdavPass };
+    return {
+      async list() { return (await WebDAV.list(conn)).map(name => ({ name, at: backupFileTime(name) })).filter(x => x.at); },
+      get: name => WebDAV.getFile(conn, name),
+      put: (name, text) => WebDAV.putFile(conn, name, text),
+      async remove(names) { for (const n of names) await WebDAV.removeFile(conn, n); }
+    };
+  },
+  gist(cfg) {
+    if (!cfg.gistToken) throw new Error("Add your GitHub token first.");
+    let id = cfg.gistBackupId || "";
+    let files = null;
+    const load = async () => {
+      if (files) return files;
+      if (!id) {   // another browser may have made it already
+        for (let page = 1; page <= 5 && !id; page++) {
+          const r = await fetch(`${GH_API}/gists?per_page=100&page=${page}`, { headers: ghHeaders(cfg), cache: "no-store" });
+          if (!r.ok) throw await httpError("GitHub", r);
+          const list = await r.json();
+          const hit = list.find(g => g.description === GIST_BACKUP_DESC);
+          if (hit) id = hit.id;
+          if (list.length < 100) break;
+        }
+        if (id) await saveSyncConfig({ gistBackupId: id });
+      }
+      if (!id) return (files = {});
+      const r = await fetch(`${GH_API}/gists/${id}`, { headers: ghHeaders(cfg), cache: "no-store" });
+      if (r.status === 404) { id = ""; await saveSyncConfig({ gistBackupId: null }); return (files = {}); }
+      if (!r.ok) throw await httpError("GitHub", r);
+      return (files = (await r.json()).files || {});
+    };
+    const patch = async body => {
+      const r = await fetch(`${GH_API}/gists/${id}`, { method: "PATCH", headers: ghHeaders(cfg), body: JSON.stringify(body) });
+      if (!r.ok) throw await httpError("GitHub", r);
+    };
+    return {
+      async list() { return Object.keys(await load()).map(name => ({ name, at: backupFileTime(name) })).filter(x => x.at); },
+      async get(name) {
+        const f = (await load())[name];
+        if (!f) return null;
+        return f.truncated ? (await fetch(f.raw_url, { cache: "no-store" })).text() : f.content;
+      },
+      async put(name, text) {
+        await load();
+        if (id) return patch({ files: { [name]: { content: text } } });
+        const r = await fetch(`${GH_API}/gists`, { method: "POST", headers: ghHeaders(cfg),
+          body: JSON.stringify({ description: GIST_BACKUP_DESC, public: false, files: { [name]: { content: text } } }) });
+        if (!r.ok) throw await httpError("GitHub", r);
+        id = (await r.json()).id;
+        await saveSyncConfig({ gistBackupId: id });
+      },
+      async remove(names) { if (id) await patch({ files: Object.fromEntries(names.map(n => [n, null])) }); }
+    };
+  },
+  server(cfg, keep) {
+    if (!cfg.serverUrl) throw new Error("Add your server address first.");
+    if (!cfg.syncId) throw new Error("Set a passphrase first.");
+    const base = cfg.serverUrl.replace(/\/+$/, "");
+    const slotKey = async i => (await sha256Hex(`tab-workflows-backup:${cfg.syncId}:${i}`)).slice(0, 48);
+    const urlOf = key => `${base}/v1/${key}`;
+    return {
+      async list() {
+        const out = [];
+        await Promise.all(Array.from({ length: keep }, async (_, i) => {
+          const name = await slotKey(i);
+          const r = await fetch(urlOf(name), { cache: "no-store" });
+          if (r.status === 404) return;
+          if (!r.ok) throw await httpError("Your server", r);
+          let at = 0;
+          try { at = Number(JSON.parse(await r.text()).at) || 0; } catch (_) {}
+          if (at) out.push({ name, at, slot: i });
+        }));
+        return out;
+      },
+      // A free slot, otherwise the oldest one.
+      nameFor(have) {
+        const used = new Set(have.map(x => x.slot));
+        for (let i = 0; i < keep; i++) if (!used.has(i)) return slotKey(i);
+        return have[have.length - 1].name;
+      },
+      async get(name) {
+        const r = await fetch(urlOf(name), { cache: "no-store" });
+        if (r.status === 404) return null;
+        if (!r.ok) throw await httpError("Your server", r);
+        return r.text();
+      },
+      async put(name, text) {
+        const r = await fetch(urlOf(name), { method: "PUT", headers: { "Content-Type": "application/json" }, body: text });
+        if (!r.ok) throw await httpError("Your server", r);
+      }
+    };
+  }
+};
+
+// The sync method's backup store and the unlocked config, or a reason it can't be used.
+async function backupStore() {
+  const s = await getSettings();
+  const method = s.syncMethod;
+  if (!BACKUP_STORES[method]) return { method, error: method === "folder" ? null : "Backups on the sync storage need a shared folder, GitHub Gist, your own server or WebDAV." };
+  const stored = await protectSyncConfig(await getSyncConfig());
+  if (!stored.hasPassphrase) return { method, error: "Set a sync passphrase first." };
+  const cfg = await unlockSyncConfig(stored);
+  return { method, cfg, store: BACKUP_STORES[method](cfg, backupKeep(s)) };
+}
+
+async function remoteBackup(data, { auto = false } = {}) {
+  const s = await getSettings();
+  if (s.syncMethod === "folder") {           // the Session Manager page saves it, now or when it's next open
+    await chrome.storage.local.set({ remoteBackupDue: { at: Date.now(), auto } });
+    return null;
+  }
+  const { method, cfg, store } = await backupStore();
+  if (!store) return null;
+  try {
+    const r = await uploadBackupTo(store, data, cfg, { keep: backupKeep(s), minGapMs: auto ? backupGapMs(s) : 0 });
+    await chrome.storage.local.set({ remoteBackupStatus: { ok: true, at: Date.now(), method, skipped: !!r.skipped, count: r.count } });
+    return r;
+  } catch (e) {
+    await chrome.storage.local.set({ remoteBackupStatus: { ok: false, at: Date.now(), method, error: String((e && e.message) || e) } });
+    throw e;
+  }
+}
+
+// For Settings → Backups: what's on the sync storage, newest first.
+async function listRemoteBackups() {
+  const { store, error } = await backupStore();
+  if (!store) throw new Error(error || "Not available for this sync method.");
+  return (await store.list()).sort((a, b) => b.at - a.at).map(({ name, at }) => ({ name, at }));
+}
+
+// Restore one of them (by name), or – for the shared folder – the backup the page read (`data`).
+async function restoreRemoteBackup({ name, data }) {
+  if (!data) {
+    const { cfg, store, error } = await backupStore();
+    if (!store) throw new Error(error || "Not available for this sync method.");
+    const text = await store.get(name);
+    if (!text) throw new Error("That backup isn’t there any more.");
+    data = await openSyncStored(text, cfg);
+  }
+  return restoreBackupData(data);
 }
 
 function ensureAlarms() {
@@ -395,7 +618,7 @@ async function syncNow() {
   const b64 = await gzipB64(JSON.stringify({ v: 1, at, device, workflows, looseTabs, tombstones, ...extra, ...(pinnedTabs ? { pinnedTabs: syncablePins(pinnedTabs) } : {}) }));
   if (b64.length > SYNC_LIMIT) {
     const status = { ok: false, at, size: b64.length,
-      error: "Your workflows are too big for Chrome sync (about 90 KB after compression). Daily backup files still work." };
+      error: "Your workflows are too big for Chrome sync (about 90 KB after compression). Backup files still work." };
     await chrome.storage.local.set({ syncStatus: status });
     return status;
   }
@@ -536,6 +759,7 @@ async function appendSavedWindow(windowId, sw, lazy, { groupsLater = false } = {
 // Each run: download the synced copy, merge it with this browser (newest version of each workflow wins,
 // deletions are remembered as "tombstones"), save the result here and upload it if anything changed.
 const AUTO_SYNC_METHODS = ["gist", "server", "webdav"];
+const KICKED_MESSAGE = "This browser was removed from sync by another browser, so it stopped syncing. Connect again to sync it.";
 let syncApplying = false;
 
 getSyncConfig().then(protectSyncConfig).catch(() => {});   // older versions stored the passphrase, logins and addresses as text
@@ -624,6 +848,7 @@ function tabShape(windows) {
 // A workflow that's open here and was changed more recently in another browser gets its real tabs
 // updated (tabs closed, opened, moved), so the change isn't undone by this browser's next autosave.
 async function mergeRemote(remote) {
+  if (await wasKicked(remote)) throw new Error(KICKED_MESSAGE);
   await mergeRemoteSettings(remote);
   await mergeRemoteLayout(remote);
   await checkVersions(remote);
@@ -807,6 +1032,7 @@ async function multiSyncNow({ force = false, passphrase = "" } = {}) {
                                 fromOther: !!(remote && remote.device && remote.device !== payload.device),
                                 newSpace: !force && !text });   // nothing was synced yet (with this passphrase)
   } catch (e) {
+    if (e && e.message === KICKED_MESSAGE) return { ok: false, method, error: KICKED_MESSAGE, kicked: true };
     return setMultiSyncStatus({ ok: false, method, error: String((e && e.message) || e) });
   }
 }
@@ -1088,7 +1314,7 @@ async function restoreWorkflowCopy({ id, index = 0 }) {
 // Each browser writes its version into the sync file; the newest one also adds its changelog.
 // A browser that finds a newer version elsewhere shows an "Update available" screen with what changed.
 const MY_VERSION = chrome.runtime.getManifest().version;
-let lastRemoteVersions = { devices: {}, notes: null };
+let lastRemoteVersions = { devices: {}, notes: null, kicked: {} };
 
 function cmpVersion(a, b) {
   const pa = String(a || "0").split(".").map(Number), pb = String(b || "0").split(".").map(Number);
@@ -1115,16 +1341,71 @@ async function myChangelog() {
   return changelogText;
 }
 
+// Browsers removed from sync ("Remove" under Connected browsers): kicked[id] = when. The file keeps the mark
+// for a while; the removed browser disconnects itself the next time it syncs.
+const KICK_KEEP_MS = 90 * 864e5;
+async function kickedList() {
+  const { pendingKicks = {}, kickHandledAt = 0 } = await chrome.storage.local.get(["pendingKicks", "kickHandledAt"]);
+  const me = await getDeviceId();
+  const devices = lastRemoteVersions.devices || {};
+  const kicked = {};
+  for (const [id, at] of Object.entries({ ...(lastRemoteVersions.kicked || {}), ...pendingKicks })) {
+    if (Date.now() - at > KICK_KEEP_MS) continue;
+    if (id === me && at <= kickHandledAt) continue;   // an old removal of this browser: it connected again since
+    if (id !== me && devices[id] && (devices[id].ackKick || 0) >= at) continue;   // that browser saw it and connected again
+    kicked[id] = Math.max(kicked[id] || 0, at);
+  }
+  return kicked;
+}
+
+// Remove another browser from sync (from the Sync page). It's gone from the list right away; the mark
+// reaches the synced copy with the next sync.
+async function kickDevice({ id }) {
+  if (!id || id === await getDeviceId()) throw new Error("Use Disconnect to stop syncing this browser.");
+  const { pendingKicks = {}, syncDevices = {} } = await chrome.storage.local.get(["pendingKicks", "syncDevices"]);
+  pendingKicks[id] = Date.now();
+  const devices = { ...syncDevices };
+  delete devices[id];
+  delete (lastRemoteVersions.devices || {})[id];
+  await chrome.storage.local.set({ pendingKicks, syncDevices: devices });
+  return true;
+}
+
+// This browser was removed by another one: stop syncing and forget the login, like Disconnect.
+const SYNC_LOGIN_RESET = {
+  webdav: { webdavUrl: null, webdavUser: null, webdavPass: null, webdavConnected: null, webdavReady: null },
+  gist: { gistToken: null, gistVerified: null },
+  server: { serverUrl: null }
+};
+async function wasKicked(remote) {
+  const me = await getDeviceId();
+  const at = remote && remote.kicked && remote.kicked[me];
+  if (!at) return false;
+  const { kickHandledAt = 0 } = await chrome.storage.local.get("kickHandledAt");
+  if (at <= kickHandledAt) return false;
+  const s = await getSettings();
+  const method = s.syncMethod;
+  await saveSyncFields({ ...(SYNC_LOGIN_RESET[method] || {}), hasPassphrase: null, keySalt: null, syncId: null, passMethod: null });
+  await chrome.storage.local.set({ kickHandledAt: at, syncKicked: { at, method } });
+  await chrome.storage.local.remove(["multiSyncStatus", "syncDevices"]);
+  await setSetting("syncMethod", "off");
+  return true;
+}
+
 async function addVersionInfo(payload) {
   const me = await getDeviceId();
+  const kicked = await kickedList();
   const devices = { ...(lastRemoteVersions.devices || {}) };
+  for (const id of Object.keys(kicked)) if (id !== me) delete devices[id];
   const prev = devices[me];
   // "last synced" is refreshed at most every 30 minutes, so an idle sync doesn't upload every time.
   const now = Date.now();
-  devices[me] = prev && prev.version === MY_VERSION && prev.os && now - (prev.seen || 0) < 30 * 60e3 ? prev
+  const { kickHandledAt = 0 } = await chrome.storage.local.get("kickHandledAt");
+  devices[me] = prev && prev.version === MY_VERSION && prev.os && now - (prev.seen || 0) < 30 * 60e3 && (prev.ackKick || 0) === kickHandledAt ? prev
     : { version: MY_VERSION, browser: browserName(), os: (navigator.userAgentData && navigator.userAgentData.platform) || "",
-        at: (prev && prev.at) || now, seen: now };
+        at: (prev && prev.at) || now, seen: now, ...(kickHandledAt ? { ackKick: kickHandledAt } : {}) };
   payload.devices = devices;
+  if (Object.keys(kicked).length) payload.kicked = kicked;
   await chrome.storage.local.set({ syncDevices: devices });
   const notes = lastRemoteVersions.notes;
   if (!notes || cmpVersion(MY_VERSION, notes.version) > 0) {
@@ -1135,8 +1416,20 @@ async function addVersionInfo(payload) {
 }
 
 async function checkVersions(remote) {
-  lastRemoteVersions = { devices: (remote && remote.devices) || {}, notes: (remote && remote.notes) || null };
+  lastRemoteVersions = { devices: (remote && remote.devices) || {}, notes: (remote && remote.notes) || null,
+                         kicked: (remote && remote.kicked) || {} };
   const me = await getDeviceId();
+  // Removals that reached the synced copy don't need to be added by this browser any more.
+  const { pendingKicks = null } = await chrome.storage.local.get("pendingKicks");
+  if (pendingKicks) {
+    const seen = (id, at) => lastRemoteVersions.kicked[id] >= at
+      || ((lastRemoteVersions.devices[id] && lastRemoteVersions.devices[id].ackKick) || 0) >= at;
+    const left = Object.fromEntries(Object.entries(pendingKicks).filter(([id, at]) => !seen(id, at)));
+    if (Object.keys(left).length !== Object.keys(pendingKicks).length) {
+      if (Object.keys(left).length) await chrome.storage.local.set({ pendingKicks: left });
+      else await chrome.storage.local.remove("pendingKicks");
+    }
+  }
   let newest = null;
   for (const [id, d] of Object.entries(lastRemoteVersions.devices)) {
     if (id === me || !d || !d.version) continue;

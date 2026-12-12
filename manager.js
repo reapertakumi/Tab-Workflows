@@ -1408,10 +1408,18 @@ const SYNC_METHODS = [
 const MULTI_SYNC = ["folder", "gist", "server", "webdav"];
 
 // true when access was given; `askHostAccess.prompted` says whether Chrome had to ask (false: allowed already).
-async function askHostAccess(urls) {
+// `newAddress`: older versions asked for the whole host (every port), which would make Chrome say "allowed
+// already" for another port. That grant is dropped first, so only the exact address and port counts.
+async function askHostAccess(urls, { newAddress = false } = {}) {
   const origins = WebDAV.accessPatterns(urls);   // (webdav.js – works for any address)
   askHostAccess.prompted = false;
   if (!origins.length) return false;
+  if (newAddress) {
+    const anyPort = [];
+    for (const u of urls) { try { const h = new URL(u).hostname; anyPort.push(`http://${h}/*`, `https://${h}/*`); } catch (_) {} }
+    // Not awaited: Chrome handles these calls in order, and an await here could lose the click for the prompt.
+    if (anyPort.length) chrome.permissions.remove({ origins: anyPort }).catch(() => {});
+  }
   // Both start right away, while the click still counts (an await before request() could lose Chrome's prompt).
   const had = chrome.permissions.contains({ origins }).catch(() => false);
   const asked = chrome.permissions.request({ origins }).catch(() => false);
@@ -1497,6 +1505,19 @@ async function disconnectSync(method) {
   toast(`Disconnected from ${name}`);
 }
 
+// Remove another browser from sync: it disconnects itself (and forgets its login) the next time it syncs.
+async function kickBrowser(id, d) {
+  const name = `${d.browser || "Browser"}${d.os ? " on " + d.os : ""}`;
+  if (!(await confirmDialog(`Remove ${name}?`,
+    `${name} (ID ${id.slice(-6)}) stops syncing the next time it checks in, and forgets the login it used. Its workflows stay in that browser, and the synced copy isn’t touched. You can connect it again there any time.`,
+    "Remove", true))) return;
+  const r = await send("kickDevice", { id });
+  if (!r.ok) { toast(r.error || "Couldn’t remove that browser"); return; }
+  renderSettings();
+  const st = await runSync();
+  toast(st && st.ok ? `Removed ${name}` : `${name} will be removed with the next sync`);
+}
+
 // Is this browser connected to the method's storage (folder chosen, token or address saved)?
 async function methodLinked(method, cfg) {
   if (method === "folder") return !!(await idbGet("syncFolder").catch(() => null));
@@ -1548,13 +1569,19 @@ async function syncOrOfferOverwrite(force = false, passphrase = "") {
 }
 
 async function syncPage(section) {
-  const { syncConfig = {}, multiSyncStatus = null, syncStatus = null } =
-    await chrome.storage.local.get(["syncConfig", "multiSyncStatus", "syncStatus"]);
+  const { syncConfig = {}, multiSyncStatus = null, syncStatus = null, syncKicked = null } =
+    await chrome.storage.local.get(["syncConfig", "multiSyncStatus", "syncStatus", "syncKicked"]);
   const method = settings.syncMethod || "off";
   const multi = MULTI_SYNC.includes(method);
   const out = [];
   out.push(el("div", { className: "beta-note" }, [el("span", { className: "beta-badge", textContent: "Beta" }),
-    el("span", { textContent: "Sync between browsers is new and still being tested. Daily backups and the 3 backup copies per workflow keep you safe if something goes wrong." })]));
+    el("span", { textContent: "Sync between browsers is new and still being tested. Backups and the 3 backup copies per workflow keep you safe if something goes wrong." })]));
+  if (syncKicked) {
+    const name = (SYNC_METHODS.find(m => m[0] === syncKicked.method) || [, "sync"])[1];
+    out.push(section("Removed from sync", [row(`Another browser removed this one from ${name}`,
+      `${timeAgo(syncKicked.at)} · This browser stopped syncing and forgot the login. Your workflows here are kept. Choose a way to sync below to connect again.`,
+      el("button", { className: "btn sm", textContent: "OK", on: { click: async () => { await chrome.storage.local.remove("syncKicked"); renderSettings(); } } }))]));
+  }
 
   out.push(section("How to sync", [el("div", { className: "method-grid" }, SYNC_METHODS.map(([id, label, icon, desc]) =>
     el("button", { className: "method" + (id === method ? " on" : ""), "aria-pressed": String(id === method),
@@ -1604,7 +1631,8 @@ async function syncPage(section) {
     out.push(section("Connected browsers (Experimental)", syncDevices && Object.keys(syncDevices).length
       ? Object.entries(syncDevices).sort((a, b) => seenAt(b[1]) - seenAt(a[1])).map(([id, d]) =>
           row(`${d.browser || "Browser"}${d.os ? " on " + d.os : ""}${id === deviceId ? " (this browser)" : ""}`,
-            `Version ${d.version || "?"} · last synced ${id === deviceId ? "from here" : timeAgo(seenAt(d))} · ID ${id.slice(-6)}`, null))
+            `Version ${d.version || "?"} · last synced ${id === deviceId ? "from here" : timeAgo(seenAt(d))} · ID ${id.slice(-6)}`,
+            id === deviceId ? null : el("button", { className: "btn sm danger", textContent: "Remove", title: "Stop syncing that browser", on: { click: () => kickBrowser(id, d) } })))
       : [el("div", { className: "set-row muted", textContent: "Browsers appear here after the next sync." })]));
 
     // When to sync (gist / server / webdav run in the background)
@@ -1751,7 +1779,7 @@ function webdavSteps(cfg) {
     const v = url.value.trim();
     if (!/^https?:\/\/[^/]/i.test(v)) { toast("Enter the full folder address, starting with http:// or https://"); url.focus(); return; }
     // First thing after the click, so the browser still counts it as your click and shows its prompt.
-    if (!(await askHostAccess([v]))) { toast("Tab Workflows needs your OK to reach that address"); url.focus(); return; }
+    if (!(await askHostAccess([v], { newAddress: v !== cfg.webdavUrl }))) { toast("Tab Workflows needs your OK to reach that address"); url.focus(); return; }
     d.url = v;
     const access = askHostAccess.prompted ? "Access allowed" : `Access to ${new URL(v).host} was already allowed`;
     if (v !== cfg.webdavUrl) {
@@ -2061,6 +2089,7 @@ async function folderSyncNow({ ask = false, force = false, passphrase = "" } = {
       await w.close();
       uploaded = true;
     }
+    setTimeout(() => folderBackupNow().catch(() => {}), 0);   // a backup waiting to be saved in the folder
     return await status({ ok: true, uploaded, workflows: Object.keys(payload.workflows || {}).length,
                           fromOther: !!(remote && remote.device && remote.device !== payload.device), newSpace: !force && !text });
   } catch (e) {
@@ -2593,6 +2622,38 @@ async function updateUndoBtn() {
 }
 
 // ---------- History & Trash view ----------
+// A Recent changes entry. Entries that list tabs get a small arrow next to the label that shows them.
+const historyOpen = new Set();   // entries shown open (by time), kept while History redraws
+function historyRow(h, i, control) {
+  const tabs = h.tabs || [];
+  const key = String(h.at);
+  const label = el("div", { className: "set-label hist-label" }, [el("span", { textContent: h.label })]);
+  let list = null;
+  if (tabs.length) {
+    const open = historyOpen.has(key);
+    list = el("ul", { className: "hist-tabs" + (open ? "" : " hidden") }, tabs.map(t => el("li", {}, [
+      t.u ? favicon(t.u) : el("span", { className: "fav", html: svgIcon("folder", 11) }),
+      t.u ? el("a", { href: t.u, target: "_blank", rel: "noopener", textContent: t.t, title: t.u }) : el("span", { textContent: t.t }),
+      t.u ? el("span", { className: "hist-host", textContent: hostOf(t.u) }) : null
+    ])));
+    const btn = el("button", { className: "hist-toggle" + (open ? " open" : ""), html: svgIcon("chevron", 13),
+      title: open ? "Hide the tabs" : `Show the ${plural(tabs.length, "tab")}`, "aria-expanded": String(open),
+      on: { click: () => {
+        const nowOpen = list.classList.toggle("hidden") === false;
+        if (nowOpen) historyOpen.add(key); else historyOpen.delete(key);
+        btn.classList.toggle("open", nowOpen);
+        btn.setAttribute("aria-expanded", String(nowOpen));
+        btn.title = nowOpen ? "Hide the tabs" : `Show the ${plural(tabs.length, "tab")}`;
+      } } });
+    label.append(btn);
+  }
+  return el("div", { className: "set-row hist-row" }, [
+    el("div", { className: "set-text" }, [label,
+      el("div", { className: "set-desc", textContent: timeAgo(h.at) + (i === 0 ? " · latest" : "") }), list]),
+    control
+  ]);
+}
+
 async function renderHistory() {
   const { history = [], trash = [], groupCopies = [] } = await chrome.storage.local.get(["history", "trash", "groupCopies"]);
   const root = $("history");
@@ -2600,7 +2661,7 @@ async function renderHistory() {
     el("div", { className: "sec-head" }, [el("h2", { textContent: title }), extra || null]), ...rows]);
   const btns = (...b) => el("div", { className: "row-btns" }, b);
 
-  const changes = history.length ? history.map((h, i) => row(h.label, timeAgo(h.at) + (i === 0 ? " · latest" : ""),
+  const changes = history.length ? history.map((h, i) => historyRow(h, i,
     el("button", { className: "btn sm" + (i === 0 ? " primary" : ""), html: svgIcon("undo", 14) + (i === 0 ? "Undo" : "Undo to here"),
       title: i === 0 ? "Undo this change" : `Undo this change and the ${plural(i, "newer one")}`,
       on: { click: async () => {
@@ -2930,15 +2991,193 @@ async function backupSection(section) {
     ])
   ])) : [el("div", { className: "set-desc", textContent: "No backups yet." })]);
 
+  const method = settings.syncMethod;
+  const remoteOk = MULTI_SYNC.includes(method);
+  const methodName = (SYNC_METHODS.find(m => m[0] === method) || [, "sync"])[1];
+  const { remoteBackupStatus: rs = null } = await chrome.storage.local.get("remoteBackupStatus");
+  const rsNow = rs && rs.method === method ? rs : null;
+  const remoteDesc = !remoteOk
+    ? "Turn on sync with a shared folder, GitHub Gist, your own server or WebDAV (Settings → Sync) to keep backups there too."
+    : `Encrypted with your sync passphrase and saved next to the sync file (${methodName}), so you can restore them in any browser that syncs there.`
+      + (method === "server" ? " Your server keeps them in fixed slots that are overwritten in turn." : "")
+      + (rsNow ? (rsNow.ok ? ` Last: ${timeAgo(rsNow.at)}${rsNow.skipped ? " (another browser had just made one)" : ""}.` : ` Last try failed: ${rsNow.error}`) : "");
+
+  const remoteList = el("div", { className: "backup-list" });
+  const showRemote = el("button", { className: "btn sm", textContent: "Show", disabled: !remoteOk || !settings.backupToSync,
+    on: { click: async () => {
+      showRemote.disabled = true; showRemote.textContent = "Loading…";
+      try { renderRemoteBackups(remoteList, await remoteBackups()); }
+      catch (e) { remoteList.replaceChildren(el("div", { className: "set-desc", textContent: "Couldn’t list them: " + ((e && e.message) || e) })); }
+      finally { showRemote.disabled = false; showRemote.textContent = "Refresh"; }
+    } } });
+
   const rows = [
-    row("Daily backup", "Once a day Tab Workflows keeps a copy of all workflows (the last 10 are kept). You can also have it save a file to your Downloads folder.", modeSel),
+    row("Automatic backups", "Tab Workflows regularly keeps a copy of all workflows in this browser. You can also have it save a file to your Downloads folder.", modeSel),
+    row("Back up every", "How often an automatic backup is made.",
+      selectCtl("backupInterval", [[1, "1 hour"], [3, "3 hours"], [6, "6 hours"], [12, "12 hours"], [24, "1 day"], [72, "3 days"], [168, "1 week"]])),
+    row("Keep", "How many backups are kept – here and on your sync storage. Older ones are deleted.",
+      selectCtl("backupKeep", [[3, "3 backups"], [5, "5 backups"], [10, "10 backups"], [20, "20 backups"], [30, "30 backups"], [50, "50 backups"]])),
+    row("Also back up to your sync storage", remoteDesc, switchCtl("backupToSync")),
+    remoteOk && settings.backupToSync ? row("Backups on your sync storage", null, showRemote) : null,
+    remoteList,
+    row("Restore from a file", "A backup file from your computer: one Tab Workflows saved to Downloads, a downloaded backup, an export, or an encrypted backup from your sync storage.",
+      el("button", { className: "btn sm", html: svgIcon("upload", 14) + "Choose file…", on: { click: () => pickBackupFile() } })),
     row("Saved backups", null, el("button", { className: "btn sm", html: svgIcon("save", 14) + "Back up now", on: { click: async () => {
       await send("makeBackup");
       toast("Backup saved");
     } } })),
     list
   ];
-  return section("Daily backups", rows);
+  return section("Backups", rows);
+}
+
+// ---- restore a backup file from your computer ----
+function pickBackupFile() {
+  const input = el("input", { type: "file", accept: ".json,application/json" });
+  input.addEventListener("change", () => { const f = input.files && input.files[0]; if (f) restoreBackupFile(f); });
+  input.click();
+}
+
+// Plain backups and exports are read as they are; an encrypted one (from the sync storage) is opened with
+// the saved passphrase, or the one you type if it was made with another.
+async function restoreBackupFile(file) {
+  let data;
+  try {
+    let json;
+    try { json = JSON.parse(await file.text()); } catch (_) { throw new Error("That isn’t a Tab Workflows backup file."); }
+    if (json && json.app === SYNC_APP) data = await openEncryptedBackup(json, file.name);
+    else data = json;
+    if (!data) return;                                        // cancelled
+    if (Array.isArray(data)) data = { workflows: data };
+    else if (data && data.windows) data = { workflows: [data] };
+    else if (data && data.workflows && !Array.isArray(data.workflows)) data = { ...data, workflows: Object.values(data.workflows) };
+    if (!data || !Array.isArray(data.workflows) || !data.workflows.length) throw new Error("There are no workflows in that file.");
+  } catch (e) { toast((e && e.message) || "Couldn’t read that file"); return; }
+  const when = data.createdAt ? ` from ${fmtDate(Date.parse(data.createdAt))}` : "";
+  if (!(await confirmDialog("Restore this backup?",
+    `Your workflows will be replaced by the ${plural(data.workflows.length, "workflow")} in “${file.name}”${when}. You can undo this.`, "Restore"))) return;
+  const r = await send("restoreRemoteBackup", { data, file: file.name });
+  toast(r.ok ? `Restored ${plural(r.result, "workflow")}` : "Couldn’t restore – " + (r.error || "try again"), r.ok ? undoAction : undefined);
+}
+
+async function openEncryptedBackup(env, name) {
+  const cfg = await protectSyncConfig((await chrome.storage.local.get("syncConfig")).syncConfig || {});
+  const text = JSON.stringify(env);
+  if (cfg.keySalt && env.salt === cfg.keySalt) return openSyncStored(text, cfg);
+  const pass = await passphrasePrompt(name);
+  if (!pass) return null;
+  return openSync(text, pass);
+}
+
+function passphrasePrompt(name) {
+  return new Promise(resolve => {
+    const m = $("modal");
+    const done = v => { closeModal(); resolve(v); };
+    const input = el("input", { type: "password", className: "pass-input", placeholder: "Sync passphrase", autocomplete: "off" });
+    const ok = el("button", { className: "btn primary", textContent: "Open", on: { click: () => done(input.value) } });
+    input.addEventListener("keydown", e => { if (e.key === "Enter") done(input.value); });
+    m.innerHTML = "";
+    m.append(el("div", { className: "dialog", role: "dialog", "aria-modal": "true" }, [
+      el("h2", { textContent: "Passphrase needed" }),
+      el("p", { textContent: `“${name}” is encrypted with a sync passphrase other than the one saved here. Type the passphrase it was made with.` }),
+      input,
+      el("div", { className: "buttons" }, [el("button", { className: "btn ghost", textContent: "Cancel", on: { click: () => done("") } }), ok])
+    ]));
+    m.classList.remove("hidden");
+    m.onmousedown = e => { if (e.target === m) done(""); };
+    m._cancel = () => done("");
+    setTimeout(() => input.focus(), 0);
+  });
+}
+
+// Backups on the sync storage: the shared folder is read here (folders need a page), the rest by the background.
+async function remoteBackups() {
+  if (settings.syncMethod === "folder") {
+    const { handle } = await folderBackupHandle(true);
+    return (await folderBackupStore(handle).list()).sort((a, b) => b.at - a.at);
+  }
+  const r = await send("listRemoteBackups");
+  if (!r.ok) throw new Error(r.error);
+  return r.result;
+}
+
+function renderRemoteBackups(box, items) {
+  box.replaceChildren(...(items.length ? items.map(b => el("div", { className: "backup-item" }, [
+    el("span", { className: "tile sm", html: svgIcon("cloud", 15) }),
+    el("div", { className: "set-text" }, [el("div", { className: "set-label", textContent: fmtDate(b.at) })]),
+    el("div", { className: "row-btns" }, [
+      el("button", { className: "btn sm", html: svgIcon("undo", 14) + "Restore", on: { click: async () => {
+        if (!(await confirmDialog("Restore this backup?", `Your workflows will be replaced by the ones from ${fmtDate(b.at)}. You can undo this.`, "Restore"))) return;
+        let r;
+        try {
+          if (settings.syncMethod === "folder") {
+            const { handle, cfg } = await folderBackupHandle(true);
+            const text = await folderBackupStore(handle).get(b.name);
+            if (!text) throw new Error("That backup isn’t there any more.");
+            r = await send("restoreRemoteBackup", { data: await openSyncStored(text, cfg) });
+          } else r = await send("restoreRemoteBackup", { name: b.name });
+        } catch (e) { r = { ok: false, error: String((e && e.message) || e) }; }
+        toast(r.ok ? `Restored ${plural(r.result, "workflow")}` : "Couldn’t restore – " + (r.error || "try again"), r.ok ? undoAction : undefined);
+      } } })
+    ])
+  ])) : [el("div", { className: "set-desc", textContent: "No backups there yet." })]));
+}
+
+// ---- backups in the shared folder ----
+function folderBackupStore(handle) {
+  return {
+    async list() {
+      const out = [];
+      for await (const [name, h] of handle.entries()) {
+        const at = h.kind === "file" ? backupFileTime(name) : 0;
+        if (at) out.push({ name, at });
+      }
+      return out;
+    },
+    async get(name) {
+      try { return await (await (await handle.getFileHandle(name)).getFile()).text(); }
+      catch (e) { if (e && e.name === "NotFoundError") return null; throw e; }
+    },
+    async put(name, text) {
+      const w = await (await handle.getFileHandle(name, { create: true })).createWritable();
+      await w.write(text);
+      await w.close();
+    },
+    async remove(names) { for (const n of names) await handle.removeEntry(n).catch(() => {}); }
+  };
+}
+async function folderBackupHandle(ask = false) {
+  const handle = await idbGet("syncFolder").catch(() => null);
+  if (!handle) throw new Error("Choose a folder first.");
+  let perm = await handle.queryPermission({ mode: "readwrite" });
+  if (perm !== "granted" && ask) perm = await handle.requestPermission({ mode: "readwrite" });
+  if (perm !== "granted") throw new Error("The folder needs your OK again – press Allow access on the Sync page.");
+  const cfg = await protectSyncConfig((await chrome.storage.local.get("syncConfig")).syncConfig || {});
+  if (!cfg.hasPassphrase) throw new Error("Set a sync passphrase first.");
+  return { handle, cfg };
+}
+
+// The background made a backup while syncing to a shared folder: save it there (now, or when this page is
+// next open with access to the folder).
+let folderBackingUp = false;
+async function folderBackupNow() {
+  const { remoteBackupDue: due = null, backups = [] } = await chrome.storage.local.get(["remoteBackupDue", "backups"]);
+  if (!due || folderBackingUp) return;
+  if (settings.syncMethod !== "folder" || !settings.backupToSync || !backups[0]) { await chrome.storage.local.remove("remoteBackupDue"); return; }
+  folderBackingUp = true;
+  try {
+    let ready;
+    try { ready = await folderBackupHandle(false); } catch (_) { return; }   // no access yet: try again later
+    const keep = Math.max(1, Number(settings.backupKeep) || DEFAULT_SETTINGS.backupKeep);
+    const gap = Math.max(1, Number(settings.backupInterval) || DEFAULT_SETTINGS.backupInterval) * 3600e3 - 10 * 60e3;
+    try {
+      const r = await uploadBackupTo(folderBackupStore(ready.handle), backups[0].data, ready.cfg, { keep, minGapMs: due.auto ? gap : 0 });
+      await chrome.storage.local.set({ remoteBackupStatus: { ok: true, at: Date.now(), method: "folder", skipped: !!r.skipped, count: r.count } });
+    } catch (e) {
+      await chrome.storage.local.set({ remoteBackupStatus: { ok: false, at: Date.now(), method: "folder", error: String((e && e.message) || e) } });
+    }
+    await chrome.storage.local.remove("remoteBackupDue");
+  } finally { folderBackingUp = false; }
 }
 
 // ---------- command palette ----------
@@ -3057,7 +3296,14 @@ chrome.storage.onChanged.addListener((ch, area) => {
   if (ch.history) updateUndoBtn();
   if ((ch.history || ch.trash || ch.groupCopies) && !$("historyView").classList.contains("hidden")) renderHistory();
   const typingInSettings = $("settings").contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName);
-  if ((ch.backups || ch.syncStatus || ch.multiSyncStatus || ch.syncConfig) && !$("settingsView").classList.contains("hidden") && !typingInSettings) {
+  if (ch.remoteBackupDue && ch.remoteBackupDue.newValue) folderBackupNow().catch(() => {});
+  if (ch.syncKicked && ch.syncKicked.newValue) {
+    if (ch.syncKicked.newValue.method === "folder") idbSet("syncFolder", null).catch(() => {});
+    webdavDraft = null; webdavProblem = "";
+    for (const k of Object.keys(secretSavedAt)) delete secretSavedAt[k];
+    toast("Another browser removed this one from sync – it stopped syncing here");
+  }
+  if ((ch.backups || ch.syncStatus || ch.multiSyncStatus || ch.syncConfig || ch.syncKicked || ch.syncDevices || ch.remoteBackupStatus) && !$("settingsView").classList.contains("hidden") && !typingInSettings) {
     // Mid-click (e.g. leaving a login field saves it, then you release on Connect): redraw only after the click,
     // or the button you're clicking is replaced and the click is lost.
     if (settingsPointerDown) settingsRenderPending = true;
@@ -3201,7 +3447,7 @@ function showWelcome() {
       point("save", "Autosave", "Every change to your tabs is saved into the workflow you’re in. “Save current” in the popup saves right away."),
       point("switch", "Switching", "Open another workflow from the popup or here. Your tabs are saved, closed and the other workflow’s tabs open."),
       point("divider", "Dividers", "Split your tab strip with named, coloured divider tabs (Alt+Shift+D). They sleep, so they cost almost no memory."),
-      point("cloud", "Sync & backups", "Sync between Chrome, Helium, Brave… in Settings → Sync. Daily backups and 3 copies per workflow keep you safe."),
+      point("cloud", "Sync & backups", "Sync between Chrome, Helium, Brave… in Settings → Sync. Backups and 3 copies per workflow keep you safe."),
       point("command", "Shortcuts", "Ctrl+Shift+K opens the command palette on any website, Ctrl+K here opens it in the Session Manager, Ctrl+Z undoes.")
     ]),
     el("div", { className: "buttons" }, [el("button", { className: "btn primary", textContent: "Get started", on: { click: done } })])
