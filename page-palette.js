@@ -54,7 +54,7 @@
     root.append(style, stage);
     for (const t of ["keydown", "keyup", "keypress", "input"]) host.addEventListener(t, stopKeys);
     document.documentElement.append(host);
-    openPalette({ mount: stage, send, actions: actions(), openWorkflow, onClose: onPaletteClosed });
+    openPalette({ style: settings.paletteStyle, mount: stage, send, actions: actions(), openWorkflow, onClose: onPaletteClosed });
   }
 
   function close() {

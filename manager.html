@@ -6,6 +6,7 @@
   <title>Session Manager</title>
   <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="manager.css">
+  <link rel="stylesheet" href="manager-design.css">
   <link rel="stylesheet" href="palette.css">
   <link rel="icon" href="icons/icon32.png">
   <script src="settings.js"></script>
@@ -15,11 +16,9 @@
 <body>
   <header class="bar">
     <div class="brand">
-      <div class="logo" id="logo"></div>
-      <div>
-        <h1>Session Manager</h1>
-        <div class="sub" id="sub"></div>
-      </div>
+      <div id="logo"></div>
+      <h1>Session Manager</h1>
+      <button id="profileBtn" class="ctl box profile-btn hidden" aria-haspopup="menu"></button>
     </div>
 
     <nav class="views" role="tablist">
@@ -28,19 +27,22 @@
       <button data-view="settings" role="tab">Settings</button>
     </nav>
 
-    <div class="bar-right">
-      <button id="paletteBtn" class="btn palette-btn" title="Command palette (Ctrl+K)"></button>
-      <label class="search board-only">
+    <div class="bar-mid">
+      <label class="search ctl box">
         <span id="searchIcon"></span>
         <input id="search" type="search" placeholder="Search tabs and workflows" autocomplete="off">
-        <kbd>/</kbd>
+        <kbd id="searchKey">/</kbd>
       </label>
       <select id="tagFilter" class="tag-filter board-only hidden" title="Show only workflows with this tag"></select>
-      <button id="addBtn" class="btn primary board-only"></button>
-      <button id="newTabBtn" class="iconbtn board-only"></button>
+      <button id="paletteBtn" class="ctl" title="Command palette (Ctrl+K)"></button>
+    </div>
+
+    <div class="bar-right">
       <button id="undoBtn" class="iconbtn" title="Undo (Ctrl+Z)" disabled></button>
-      <div id="displaySeg" class="seg board-only"></div>
       <div id="themeSlot"></div>
+      <div id="displaySeg" class="seg board-only"></div>
+      <button id="newTabBtn" class="ctl box board-only"></button>
+      <button id="addBtn" class="ctl pri board-only"></button>
     </div>
   </header>
 
@@ -48,10 +50,13 @@
     <div class="hint" id="hint"></div>
     <div id="board" class="board"></div>
     <div id="emptyBoard" class="empty-board hidden"></div>
+    <div id="dock" class="dock">
+      <div id="helpWrap" class="dock-pill"><div id="helpPop" class="help-pop hidden" role="dialog"></div><button id="helpBtn" title="Tips" aria-label="Tips" aria-expanded="false"></button></div>
+    </div>
   </main>
 
   <main id="historyView" class="view hidden">
-    <div id="history" class="settings"></div>
+    <div id="history"></div>
   </main>
 
   <main id="settingsView" class="view hidden">
@@ -66,6 +71,8 @@
   <script src="sync-core.js"></script>
   <script src="webdav.js"></script>
   <script src="palette.js"></script>
+  <script src="cards.js"></script>
+  <script src="profiles-ui.js"></script>
   <script src="manager.js"></script>
 </body>
 </html>

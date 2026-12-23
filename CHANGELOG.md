@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.0.8
+
+### Added
+* **Profiles.** Keep separate sets of workflows, for example Personal, Work and School. Each profile has its own workflows, unsorted tabs, canvas, history and trash. Off by default: turn on "Use profiles" in Settings → Profiles. Then switch from the button next to "Session Manager"; create, rename and delete them, and give each its own colour and icon, in Settings → Profiles. A new profile starts empty, with the tabs you have open, or as a copy of the one in use.
+  * Turning profiles off again only hides the switcher: you stay in the profile in use and the others are kept.
+  * Your workflows so far are the profile "Personal". A backup is made before the first extra profile is created.
+  * When you switch, your open tabs are saved with the profile you leave and swapped for the other one's. With "New window" the windows you leave stay open instead.
+  * With "Separate appearance" each profile keeps its own theme, accent colour, background and layout.
+  * Sync belongs to one profile, the one in use when you turn sync on. In the others it waits, so profiles never mix. Backups show which profile they're from and are restored in that profile.
+* **Layout style.** Settings → Appearance has a new choice for how a workflow looks, in Board, List and Canvas:
+  * Classic: the cards you know, still the default.
+  * Folders: a coloured folder with one line per tab.
+  * Sites: tabs grouped by website, with the open workflow as the one bright panel. The order of your tabs isn't changed. Labels aren't shown in this style.
+  * Folders and Sites show long workflows shortened, with "Show more tabs", and each keeps its own places on the canvas.
+  * Menus, dialogs, tips, the command palette in the Session Manager and the bar for selected tabs follow the style too: small folders in the colour of the workflow, or bright panels with the actions under headings.
+* **Command panel styles.** Settings → Appearance has a new choice for the command palette, in the Session Manager and on websites:
+  * Classic: the one you know, still the default.
+  * Preview: the selected workflow's tabs, or the selected tab's workflow and neighbours, are shown on the right.
+  * Side panel: at the right edge of the window. Workflows unfold to show their tabs, and common commands are buttons at the bottom.
+* **More icons and colours.** 99 icons instead of 40, and 18 colour labels for workflows instead of 9. The icons can also be used on divider tabs.
+* **Search in Settings.**
+* **What's new.** After every update, and after installing, the first thing the Session Manager shows is a window with what was added, changed, removed and fixed. Settings → About opens it again.
+* **Restore only this.** In History, a deletion can be brought back without undoing the changes you made after it.
+
+### Changed
+* New top bar for the Session Manager.
+* Switching between Board, List and Canvas moves the workflows smoothly to their new places, and light and dark spread out from the theme button. Both follow "Reduce motion".
+* Folders and Sites are drawn several times faster, so switching views, styles and light/dark no longer stutters.
+* The window for adding a tab is redesigned: the link comes first and shows the website's icon, and you pick the workflow from a list with its icon and colour.
+* Settings is redesigned: layouts and backgrounds are chosen from pictures, with a small live preview of your board.
+* History is redesigned: Changes, Tab groups and Trash are tabs that slide when you switch, changes are listed by day, and the one you select shows its tabs and marks what an undo would include.
+
+### Removed
+* The line with the number of workflows and saved tabs, and whether autosave is on, at the top of the Session Manager.
+
+### Fixed
+* Clicking anywhere outside an open menu closes it, also on the canvas, and clicking the profile button again closes its menu.
+* The text in the command palette no longer jumps into place when it opens.
+* Moving workflows on the canvas in one Session Manager tab is no longer overwritten by another one that's still open.
+
 ## 1.0.7
 
 ### Added

@@ -6,6 +6,8 @@ var DEFAULT_SETTINGS = {
   background: "dots",       // manager background: "plain" | "dots" | "grid" | "graph" | "lines" | …
   density: "comfortable",   // "comfortable" | "compact"
   display: "board",         // manager layout: "board" | "list" | "canvas"
+  layoutStyle: "classic",   // how a workflow looks: "classic" | "folders" | "sites"
+  paletteStyle: "classic",  // the command palette: "classic" | "preview" (what you selected on the right) | "side" (at the right edge)
   boardWidth: 320,          // column width in Board layout (px)
   boardZoom: 1,             // Ctrl + scroll zoom for Board / List layouts
   reduceMotion: false,      // turn off animations and sliding highlights (the system setting is always respected too)
@@ -40,6 +42,10 @@ var DEFAULT_SETTINGS = {
   lazyLoad: true,          // only the visible tab loads; others load when clicked
   confirmSwitch: true,
   keepManagerOpen: true,
+  // profiles
+  profilesEnabled: false,   // the profile switcher in the top bar; off: the profile in use simply stays in use
+  profileTabs: "swap",      // switching profile: "swap" the open tabs | "window" (the other profile gets its own window)
+  profileAppearance: true,  // each profile keeps its own theme, colours and layout
   // pinned tabs
   keepPinnedTabs: false,    // pinned tabs belong to no workflow: they stay open when you switch
   pinnedScope: "window",    // with keepPinnedTabs: "window" (stay in their window) | "workflow" (copied into each
@@ -58,6 +64,16 @@ async function getSettings() {
   const out = { ...DEFAULT_SETTINGS, ...settings };
   if (!settings.syncMethod && settings.syncEnabled) out.syncMethod = "chrome";   // older "Sync with Chrome" switch
   return out;
+}
+
+// Colour labels for workflows ("" = none). The colours themselves are in theme.css.
+var WF_COLORS = ["", "wine", "red", "coral", "orange", "yellow", "lime", "green", "mint", "teal", "cyan", "sky", "blue", "lavender", "purple", "pink", "brown", "slate", "grey"];
+
+// Profiles (see profiles.js). Until a second one is made, nothing is stored and there's just "Personal".
+var PROFILE_COLORS = ["blue", "green", "orange", "purple", "red", "yellow", "grey"];
+async function getProfiles() {
+  const { profiles } = await chrome.storage.local.get("profiles");
+  return profiles || { list: [{ id: "default", name: "Personal", color: "blue" }], active: "default", syncId: "default" };
 }
 
 // Workflows that are open in a browser window right now.
@@ -87,7 +103,7 @@ function switchNotice({ workflows = {}, activeWorkflowId = null }, s, target) {
 
 // Settings that stay in each browser even with "Sync settings" on: how this browser syncs,
 // and sizes that depend on the screen.
-var LOCAL_ONLY_SETTINGS = ["syncMethod", "syncSettings", "syncLayout", "boardZoom", "boardWidth", "dividerTabWidth"];
+var LOCAL_ONLY_SETTINGS = ["syncMethod", "syncSettings", "syncLayout", "boardZoom", "boardWidth", "dividerTabWidth", "profilesEnabled"];
 
 // Serialized so quick successive changes (e.g. theme then accent) never overwrite each other.
 // `settingsAt` = when a synced setting last changed (newest wins between browsers).

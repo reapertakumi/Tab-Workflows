@@ -202,11 +202,14 @@ async function undoLabel(type, p) {
 }
 
 // `entry`: the label, or { label, tabs } from undoLabel.
+let changeAt = 0;     // the History entry of the change being made now, so what it deletes can be restored from there
 async function pushHistory(entry) {
   const { label, tabs = null } = typeof entry === "string" ? { label: entry } : entry;
   const { workflows = {}, looseTabs = [], history = [] } = await chrome.storage.local.get(["workflows", "looseTabs", "history"]);
-  history.unshift({ at: Date.now(), label, ...(tabs && tabs.length ? { tabs } : {}), workflows, looseTabs });
+  const at = Date.now();
+  history.unshift({ at, label, ...(tabs && tabs.length ? { tabs } : {}), workflows, looseTabs });
   await chrome.storage.local.set({ history: history.slice(0, await historyMax()) });
+  return at;
 }
 
 // Put workflows back to an earlier state; open (live) workflows get their real tabs fixed up too.
@@ -280,7 +283,7 @@ const TRASH_DAYS = 30;   // default; Settings → Data → "Keep deleted items" 
 
 async function addToTrash(entry) {
   const { trash = [] } = await chrome.storage.local.get("trash");
-  trash.unshift({ id: newId(), at: Date.now(), ...entry });
+  trash.unshift({ id: newId(), at: Date.now(), ...(changeAt ? { change: changeAt } : {}), ...entry });
   await chrome.storage.local.set({ trash: trash.slice(0, TRASH_MAX) });
 }
 
@@ -351,12 +354,33 @@ async function makeBackup({ auto = false, download = false } = {}) {
   const data = { app: "tab-workflows", version: 1, kind: "backup", createdAt, workflows: Object.values(workflows), looseTabs, settings: st };
   const json = JSON.stringify(data);
   const s = await getSettings();
-  backups.unshift({ id: newId(), at: Date.now(), auto, size: json.length, count: Object.keys(workflows).length, data });
-  await chrome.storage.local.set({ backups: backups.slice(0, backupKeep(s)), lastBackupAt: Date.now() });
+  const p = await getProfiles();
+  const mine = p.list.find(x => x.id === p.active);
+  backups.unshift({ id: newId(), at: Date.now(), auto, size: json.length, count: Object.keys(workflows).length,
+    profileId: p.active, profileName: mine ? mine.name : "", data });
+  await chrome.storage.local.set({ backups: trimBackups(backups, backupKeep(s)), lastBackupAt: Date.now() });
   if (download || (auto && s.backupMode === "file")) await downloadBackup(json, createdAt);
   // To the sync storage: not awaited, so other changes don't wait for the network.
-  if (s.backupToSync) remoteBackup(data, { auto }).catch(() => {});
+  if (s.backupToSync && !(await syncPausedReason())) remoteBackup(data, { auto }).catch(() => {});
   return true;
+}
+
+// `keep` applies to each profile, so a busy one doesn't push out another one's backups.
+// (Backups from before profiles belong to the first one.)
+const backupProfile = b => b.profileId || "default";
+function trimBackups(backups, keep) {
+  const n = {};
+  return backups.filter(b => (n[backupProfile(b)] = (n[backupProfile(b)] || 0) + 1) <= keep);
+}
+
+// A parked profile that's being deleted.
+async function addProfileBackup(profile, d) {
+  const { backups = [] } = await chrome.storage.local.get("backups");
+  const data = { app: "tab-workflows", version: 1, kind: "backup", createdAt: new Date().toISOString(),
+    workflows: Object.values(d.workflows || {}), looseTabs: d.looseTabs || [], settings: {} };
+  backups.unshift({ id: newId(), at: Date.now(), auto: false, size: JSON.stringify(data).length, count: data.workflows.length,
+    profileId: profile.id, profileName: profile.name, data });
+  await chrome.storage.local.set({ backups: trimBackups(backups, backupKeep(await getSettings())) });
 }
 
 async function downloadBackup(json, iso) {
@@ -374,6 +398,8 @@ async function restoreBackup({ id }) {
   const { backups = [] } = await chrome.storage.local.get("backups");
   const b = backups.find(x => x.id === id);
   if (!b) throw new Error("Backup not found");
+  const p = await getProfiles();
+  if (backupProfile(b) !== p.active && p.list.some(x => x.id === backupProfile(b))) throw new Error("That backup is from another profile.");
   return restoreBackupData(b.data);
 }
 async function restoreBackupData(data) {
@@ -511,6 +537,8 @@ async function backupStore() {
   const s = await getSettings();
   const method = s.syncMethod;
   if (!BACKUP_STORES[method]) return { method, error: method === "folder" ? null : "Backups on the sync storage need a shared folder, GitHub Gist, your own server or WebDAV." };
+  const paused = await syncPausedReason();
+  if (paused) return { method, error: paused };
   const stored = await protectSyncConfig(await getSyncConfig());
   if (!stored.hasPassphrase) return { method, error: "Set a sync passphrase first." };
   const cfg = await unlockSyncConfig(stored);
@@ -608,6 +636,8 @@ async function gunzipB64(b64) {
 async function syncNow() {
   const s = await getSettings();
   if (s.syncMethod !== "chrome" || !chrome.storage.sync) return null;
+  const paused = await syncPausedReason();
+  if (paused) return { ok: false, error: paused };
   const { workflows = {}, looseTabs = [], tombstones = {}, pinnedTabs = null } =
     await chrome.storage.local.get(["workflows", "looseTabs", "tombstones", "pinnedTabs"]);
   const device = await getDeviceId();
@@ -660,6 +690,8 @@ async function readChromeSyncCopy(meta) {
 
 // Bring workflows from the synced copy: "merge" adds/updates, "replace" swaps everything.
 async function syncPull({ mode = "merge" }) {
+  const paused = await syncPausedReason();
+  if (paused) throw new Error(paused);
   const meta = (await chrome.storage.sync.get("sync_meta")).sync_meta;
   if (!meta) throw new Error("Nothing has been synced yet");
   const remote = await readChromeSyncCopy(meta);
@@ -698,7 +730,7 @@ chrome.storage.onChanged.addListener((ch, area) => {
 // new to merge, so it stops there.
 async function mergeChromeSyncCopy() {
   const s = await getSettings();
-  if (s.syncMethod !== "chrome" || !chrome.storage.sync) return false;
+  if (s.syncMethod !== "chrome" || !chrome.storage.sync || await syncPausedReason()) return false;
   const meta = (await chrome.storage.sync.get("sync_meta")).sync_meta;
   if (!meta || meta.device === await getDeviceId()) return false;      // nothing, or our own upload
   const { chromeSyncMergedAt = 0 } = await chrome.storage.local.get("chromeSyncMergedAt");
@@ -908,7 +940,7 @@ async function mergeRemotePins(remote) {
   const before = new Set(((l && l.tabs) || []).map(t => t.url));
   pauseAutosave();
   try {
-    const wins = (await chrome.windows.getAll({ populate: true, windowTypes: ["normal"] })).filter(w => !w.incognito);
+    const wins = await ownWindows({ populate: true });
     // Windows of workflows that leave pinned tabs out are left alone.
     const { workflows = {}, activeWorkflowId = null } = await chrome.storage.local.get(["workflows", "activeWorkflowId"]);
     const map = await getOpenWindows();
@@ -1015,6 +1047,8 @@ async function multiSyncNow({ force = false, passphrase = "" } = {}) {
   const s = await getSettings();
   const method = s.syncMethod;
   if (!AUTO_SYNC_METHODS.includes(method)) return null;
+  const paused = await syncPausedReason();
+  if (paused) return { ok: false, method, error: paused };
   const stored = await protectSyncConfig(await getSyncConfig());
   if (!stored.hasPassphrase) return setMultiSyncStatus({ ok: false, method, error: "Set a passphrase first." });
   const cfg = await unlockSyncConfig(stored);     // logins decrypted in memory, only for this run
@@ -1039,6 +1073,8 @@ async function multiSyncNow({ force = false, passphrase = "" } = {}) {
 
 // For the shared folder (done by the Session Manager page): merge what it read, return what to write.
 async function syncMergeRemote({ remote = null } = {}) {
+  const paused = await syncPausedReason();
+  if (paused) throw new Error(paused);
   return mergeRemote(remote);
 }
 
@@ -1252,11 +1288,13 @@ async function managerAction({ action = "", view = "" } = {}) {
 // or right away when a change removes half of the tabs or more.
 const WF_COPIES = 3;
 const WF_COPY_GAP = 30 * 60e3;
+// A profile switch swaps all workflows at once: nothing was removed, so no copies.
+const switchedProfile = ch => !!ch.profiles && ((ch.profiles.oldValue || {}).active || "default") !== ((ch.profiles.newValue || {}).active || "default");
 let copiesQueue = Promise.resolve();
 const tabCount = wf => (wf && wf.windows || []).reduce((n, w) => n + (w.tabs || []).length, 0);
 
 chrome.storage.onChanged.addListener((ch, area) => {
-  if (area !== "local" || !ch.workflows) return;
+  if (area !== "local" || !ch.workflows || switchedProfile(ch)) return;
   const before = ch.workflows.oldValue || {}, after = ch.workflows.newValue || {};
   copiesQueue = copiesQueue.then(() => keepWorkflowCopies(before, after)).catch(() => {});
 });
@@ -1336,7 +1374,7 @@ function browserName() {
 let changelogText = null;
 async function myChangelog() {
   if (changelogText === null) {
-    try { changelogText = await (await fetch(chrome.runtime.getURL("CHANGELOG.md"))).text(); } catch (_) { changelogText = ""; }
+    try { changelogText = await (await fetch(chrome.runtime.getURL("whats-new.md"))).text(); } catch (_) { changelogText = ""; }
   }
   return changelogText;
 }

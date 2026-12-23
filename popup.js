@@ -49,7 +49,6 @@ const icon = (name, size) => el("span", { html: svgIcon(name, size), style: "dis
 
 // ---------- icon picker + name field ----------
 // Colour label – same colours as in the Session Manager; shown as a stripe on the workflow's left side.
-const WF_COLORS = ["", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "grey"];
 function colorField(data) {
   const wrap = el("div", { className: "color-row" }, [el("span", { className: "color-label", textContent: "Colour" })]);
   const sw = el("div", { className: "color-swatches" });

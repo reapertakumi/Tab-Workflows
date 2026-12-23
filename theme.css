@@ -96,3 +96,28 @@
   transition-duration: 0.001ms !important;
   scroll-behavior: auto !important;
 }
+
+/* workflow colour labels (cards, popup and palette). The names are WF_COLORS in settings.js. */
+[data-color="wine"]     { --wf-color: #a62a50; }
+[data-color="red"]      { --wf-color: #e5484d; }
+[data-color="coral"]    { --wf-color: #ff8a75; }
+[data-color="orange"]   { --wf-color: #f76b15; }
+[data-color="yellow"]   { --wf-color: #e2a336; }
+[data-color="lime"]     { --wf-color: #94ba2c; }
+[data-color="green"]    { --wf-color: #30a46c; }
+[data-color="mint"]     { --wf-color: #5cc8a8; }
+[data-color="teal"]     { --wf-color: #12a594; }
+[data-color="cyan"]     { --wf-color: #0aa5c8; }
+[data-color="sky"]      { --wf-color: #62b0f0; }
+[data-color="blue"]     { --wf-color: #3e63dd; }
+[data-color="lavender"] { --wf-color: #a898f0; }
+[data-color="purple"]   { --wf-color: #8e4ec6; }
+[data-color="pink"]     { --wf-color: #d6409f; }
+[data-color="brown"]    { --wf-color: #a06a45; }
+[data-color="slate"]    { --wf-color: #5f7592; }
+[data-color="grey"]     { --wf-color: #8b8d98; }
+
+/* animated changes, see smoothly() in theme.js and moveCards in manager.js */
+::view-transition { pointer-events: none; }
+::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+:root[data-vt="layout"] body { overflow-x: clip; }

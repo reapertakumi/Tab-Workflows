@@ -92,7 +92,7 @@ input[type=text]:focus { outline: none; border-color: var(--primary); }
   background: var(--tile); display: grid; place-items: center;
 }
 .picker-btn:hover, .picker-btn.on { border-color: var(--primary); }
-.icon-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; margin: -2px 0 10px; padding: 6px; background: var(--bg); border-radius: 10px; }
+.icon-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; margin: -2px 0 10px; padding: 6px; background: var(--bg); border-radius: 10px; max-height: 214px; overflow-y: auto; }
 .icon-grid button { height: 34px; border-radius: 7px; border: 1px solid transparent; background: transparent; display: grid; place-items: center; color: var(--muted); }
 .icon-grid button:hover { background: var(--surface); color: var(--fg); }
 .icon-grid button.sel { border-color: var(--primary); background: var(--surface); color: var(--fg); }
@@ -172,15 +172,6 @@ input[type=text]:focus { outline: none; border-color: var(--primary); }
 /* colour label: only a stripe down the left side, inside the border (the open workflow keeps its full outline) */
 .item[data-color]::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--wf-color); pointer-events: none; }
 
-[data-color="red"]    { --wf-color: #e5484d; }
-[data-color="orange"] { --wf-color: #f76b15; }
-[data-color="yellow"] { --wf-color: #e2a336; }
-[data-color="green"]  { --wf-color: #30a46c; }
-[data-color="teal"]   { --wf-color: #12a594; }
-[data-color="blue"]   { --wf-color: #3e63dd; }
-[data-color="purple"] { --wf-color: #8e4ec6; }
-[data-color="pink"]   { --wf-color: #d6409f; }
-[data-color="grey"]   { --wf-color: #8b8d98; }
 
 /* colour picker in the Save / Edit sheet */
 .color-row { display: flex; align-items: center; gap: 10px; margin: -2px 0 10px; }

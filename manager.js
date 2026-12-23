@@ -149,14 +149,32 @@ async function importFile(file) {
 }
 
 // ---------- menu ----------
-function closeMenu() { $("menu").classList.add("hidden"); }
-function fillMenu(items) {
-  const m = $("menu");
-  m.innerHTML = "";
+function closeMenu() { $("menu").classList.add("hidden"); $("menu").classList.remove("profile-menu"); }
+// `about`: { title, icon, color } of what the menu is for, shown on top in the Folders and Sites styles.
+// Items can have a `group`: a heading in Sites; with about.split also a line between groups in Folders.
+const MENU_GROUPS = { "Edit": "edit", "Tabs": "list", "Saving": "save", "This tab": "external", "Selected tabs": "checks", "Organise": "arrow", "Remove": "trash" };
+function fillMenu(items, about = {}) {
+  const menu = $("menu");
+  menu.innerHTML = "";
+  menu.classList.remove("profile-menu");
+  items = items.filter(Boolean);
+  if (about.color) menu.dataset.color = about.color; else delete menu.dataset.color;
+  let m = menu;
+  if (styled()) {
+    const head = items.find(it => it.heading && !it.group);
+    const title = about.title || (head && head === items[0] ? items.shift().heading : "");
+    if (title) menu.append(el("div", { className: "pop-title" }, [el("i", { html: svgIcon(about.icon || "layers", 15) }), el("span", { textContent: title })]));
+    m = el("div", { className: "pop-body" + (title ? " titled" : "") });
+    menu.append(m);
+    const sites = layoutStyle() === "sites";
+    if (items.some(it => it.group) && (sites || about.split)) {
+      const groups = [...new Set(items.map(it => it.group).filter(Boolean))];
+      items = groups.flatMap(g => [sites ? { heading: g, group: g } : "sep", ...items.filter(it => it.group === g)]);
+    }
+  }
   for (const it of items) {
-    if (!it) continue;
     if (it === "sep") { if (m.lastChild && m.lastChild.tagName !== "HR") m.append(el("hr")); continue; }
-    if (it.heading) { m.append(el("div", { className: "menu-head", textContent: it.heading })); continue; }
+    if (it.heading) { m.append(el("div", { className: "menu-head" + (it.group ? " grouped" : ""), html: it.group ? svgIcon(MENU_GROUPS[it.group], 16) + "<span></span>" : "<span></span>" })); m.lastChild.lastChild.textContent = it.heading; continue; }
     m.append(el("button", {
       className: it.danger ? "danger" : "", role: "menuitem",
       html: svgIcon(it.icon, 15) + `<span></span>` + (it.hint ? `<kbd></kbd>` : ""),
@@ -166,34 +184,45 @@ function fillMenu(items) {
     if (it.hint) m.lastChild.querySelector("kbd").textContent = it.hint;
   }
   if (m.lastChild && m.lastChild.tagName === "HR") m.lastChild.remove();
-  m.classList.remove("hidden");
-  return m;
+  menu.classList.remove("hidden");
+  return menu;
 }
-function openMenu(anchor, items) {
-  const m = fillMenu(items);
+function openMenu(anchor, items, about) {
+  const m = fillMenu(items, about);
   const r = anchor.getBoundingClientRect();
   const w = m.offsetWidth, h = m.offsetHeight;
   let left = Math.min(r.right - w, window.innerWidth - w - 8);
   let top = r.bottom + 6;
-  if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 6);
+  if (top + h > window.innerHeight - 8) top = r.top - h - 6 >= 8 ? r.top - h - 6 : Math.max(8, window.innerHeight - h - 8);
   m.style.left = Math.max(8, left) + "px";
   m.style.top = top + "px";
 }
 // Right-click menus: open at the pointer, flipped to stay on screen.
-function openMenuAt(x, y, items) {
-  const m = fillMenu(items);
+function openMenuAt(x, y, items, about) {
+  const m = fillMenu(items, about);
   const w = m.offsetWidth, h = m.offsetHeight;
   m.style.left = Math.max(8, x + w > window.innerWidth - 8 ? x - w : x) + "px";
-  m.style.top = Math.max(8, y + h > window.innerHeight - 8 ? y - h : y) + "px";
+  m.style.top = Math.max(8, y + h <= window.innerHeight - 8 ? y : y - h >= 8 ? y - h : window.innerHeight - h - 8) + "px";
 }
 window.addEventListener("blur", closeMenu);
-document.addEventListener("scroll", closeMenu, true);
-document.addEventListener("mousedown", e => { if (!$("menu").contains(e.target)) closeMenu(); });
+document.addEventListener("scroll", e => { if (!$("menu").contains(e.target)) closeMenu(); }, true);
+// pointerdown, before anything else: dragging the canvas or a workflow swallows the mousedown.
+document.addEventListener("pointerdown", e => {
+  const m = $("menu");
+  if (m.contains(e.target) || (m.classList.contains("profile-menu") && $("profileBtn").contains(e.target))) return;   // (that button closes its own menu)
+  closeMenu();
+}, true);
 
 // ---------- modal dialogs ----------
-function closeModal() { $("modal").classList.add("hidden"); $("modal").innerHTML = ""; }
+function closeModal() { $("modal").classList.add("hidden"); $("modal").innerHTML = ""; delete $("modal").dataset.color; }
 
-function workflowDialog({ title, text, name = "", icon = "folder", submit = "Save" }) {
+// Title of a dialog. In Folders it's the folder's tab, in the colour of the workflow it's about.
+function dialogTitle(text, icon, wf) {
+  if (wf && wf.color) $("modal").dataset.color = wf.color; else delete $("modal").dataset.color;
+  return el("h2", { className: "dlg-title" }, [el("i", { html: svgIcon((wf && wf.icon && resolveIcon(wf.icon)) || icon, 15) }), el("span", { textContent: text })]);
+}
+
+function workflowDialog({ title, text, name = "", icon = "folder", submit = "Save", wf }) {
   return new Promise(resolve => {
     const data = { name, icon: resolveIcon(icon) };
     const m = $("modal");
@@ -202,11 +231,13 @@ function workflowDialog({ title, text, name = "", icon = "folder", submit = "Sav
     const grid = el("div", { className: "icon-grid" });
     const paint = () => {
       pick.innerHTML = svgIcon(data.icon, 18);
+      const scroll = grid.scrollTop;
       grid.innerHTML = "";
       for (const n of ICON_NAMES) {
         grid.append(el("button", { type: "button", title: n, className: n === data.icon ? "sel" : "", html: svgIcon(n, 17),
           on: { click: () => { data.icon = n; paint(); input.focus(); } } }));
       }
+      grid.scrollTop = scroll;
     };
     paint();
     pick.addEventListener("click", () => grid.classList.toggle("hidden"));
@@ -215,7 +246,7 @@ function workflowDialog({ title, text, name = "", icon = "folder", submit = "Sav
     input.addEventListener("keydown", e => { if (e.key === "Enter") ok(); });
     m.innerHTML = "";
     m.append(el("div", { className: "dialog", role: "dialog", "aria-modal": "true" }, [
-      el("h2", { textContent: title }),
+      dialogTitle(title, "plus", wf),
       text ? el("p", { textContent: text }) : null,
       el("div", { className: "field" }, [pick, input]),
       grid,
@@ -231,7 +262,7 @@ function workflowDialog({ title, text, name = "", icon = "folder", submit = "Sav
   });
 }
 
-function confirmDialog(title, text, okLabel = "OK", danger = false) {
+function confirmDialog(title, text, okLabel = "OK", danger = false, wf) {
   return new Promise(resolve => {
     const m = $("modal");
     const done = v => { closeModal(); resolve(v); };
@@ -239,7 +270,7 @@ function confirmDialog(title, text, okLabel = "OK", danger = false) {
     if (danger) okBtn.style.cssText = "background: var(--danger); border-color: var(--danger); color: #fff";
     m.innerHTML = "";
     m.append(el("div", { className: "dialog", role: "alertdialog", "aria-modal": "true" }, [
-      el("h2", { textContent: title }),
+      dialogTitle(title, danger ? "trash" : "help", wf),
       el("p", { textContent: text }),
       el("div", { className: "buttons" }, [
         el("button", { className: "btn ghost", textContent: "Cancel", on: { click: () => done(false) } }),
@@ -262,7 +293,7 @@ async function newWorkflow() {
 }
 
 async function editWorkflow(wf) {
-  const r = await workflowDialog({ title: "Edit workflow", name: wf.name, icon: wf.icon, submit: "Save" });
+  const r = await workflowDialog({ title: "Edit workflow", name: wf.name, icon: wf.icon, submit: "Save", wf });
   if (r) await send("editWorkflow", { id: wf.id, ...r });
 }
 
@@ -272,10 +303,10 @@ async function openWorkflow(wf) {
   const notice = switchNotice({ ...state, currentSession }, settings, wf);
   if (settings.confirmSwitch || notice.risky) {
     if (notice.saveId) {
-      const save = await confirmDialog(`Save before opening “${wf.name}”?`, notice.text + " Save them first?", "Save & open");
+      const save = await confirmDialog(`Save before opening “${wf.name}”?`, notice.text + " Save them first?", "Save & open", false, wf);
       if (save) await send("saveIntoWorkflow", { id: notice.saveId });
-      else if (!(await confirmDialog(`Open “${wf.name}” without saving?`, "Unsaved changes in the current workflow will be lost.", "Open anyway", true))) return;
-    } else if (!(await confirmDialog(`Open “${wf.name}”?`, notice.text, notice.risky ? "Open anyway" : "Open", notice.risky))) return;
+      else if (!(await confirmDialog(`Open “${wf.name}” without saving?`, "Unsaved changes in the current workflow will be lost.", "Open anyway", true, wf))) return;
+    } else if (!(await confirmDialog(`Open “${wf.name}”?`, notice.text, notice.risky ? "Open anyway" : "Open", notice.risky, wf))) return;
   }
   let pinned;
   if (settings.keepPinnedTabs && pinnedTabsIn(wf).length) {
@@ -310,7 +341,7 @@ function pinnedChoiceDialog(wf) {
     const names = pins.slice(0, 3).map(t => t.name || t.title || t.url).join(", ") + (pins.length > 3 ? ` and ${pins.length - 3} more` : "");
     m.innerHTML = "";
     m.append(el("div", { className: "dialog", role: "dialog", "aria-modal": "true" }, [
-      el("h2", { textContent: `“${wf.name}” has ${plural(pins.length, "pinned tab")}` }),
+      dialogTitle(`“${wf.name}” has ${plural(pins.length, "pinned tab")}`, "pin", wf),
       el("p", { textContent: `Pinned tabs now stay open across workflows instead of being saved in one. What should happen to ${names}?` }),
       list,
       el("label", { className: "remember" }, [remember, el("span", { textContent: "Do this every time (change it in Settings → Switching)" })]),
@@ -324,7 +355,7 @@ function pinnedChoiceDialog(wf) {
 }
 
 async function deleteWorkflow(wf) {
-  if (settings.confirmDelete && !(await confirmDialog(`Delete “${wf.name}”?`, `Its ${plural(countTabs(wf), "saved tab")} will be removed. Your open tabs are not affected.`, "Delete", true))) return;
+  if (settings.confirmDelete && !(await confirmDialog(`Delete “${wf.name}”?`, `Its ${plural(countTabs(wf), "saved tab")} will be removed. Your open tabs are not affected.`, "Delete", true, wf))) return;
   await send("deleteWorkflow", { id: wf.id });
   toast(`Deleted “${wf.name}” – it’s in History & trash`, undoAction);
 }
@@ -338,40 +369,40 @@ async function copyLinks(wf) {
 function cardMenu(anchor, wf) {
   const live = isLive(wf);
   openMenu(anchor, [
-    { icon: "edit", label: "Rename / change icon", action: () => editWorkflow(wf) },
-    { icon: "tag", label: "Note, colour & tags…", action: () => detailsDialog(wf) },
-    { icon: "copy", label: "Copy all links", action: () => copyLinks(wf) },
-    { icon: "divider", label: "Add divider tab…", action: () => addDividerFlow(wf, Math.max(0, (wf.windows || []).length - 1), undefined, false) },
-    { icon: "history", label: "Backup copies…", action: () => copiesDialog(wf) },
-    { icon: "sort", label: "Sort by title", action: () => send("sortWorkflow", { id: wf.id, by: "title" }) },
-    { icon: "globe2", label: "Sort by website", action: () => send("sortWorkflow", { id: wf.id, by: "site" }) },
-    { icon: "dedupe", label: "Remove duplicates", action: async () => {
+    { group: "Edit", icon: "edit", label: "Rename / change icon", action: () => editWorkflow(wf) },
+    { group: "Edit", icon: "tag", label: "Note, colour & tags…", action: () => detailsDialog(wf) },
+    { group: "Tabs", icon: "copy", label: "Copy all links", action: () => copyLinks(wf) },
+    { group: "Tabs", icon: "divider", label: "Add divider tab…", action: () => addDividerFlow(wf, Math.max(0, (wf.windows || []).length - 1), undefined, false) },
+    { group: "Saving", icon: "history", label: "Backup copies…", action: () => copiesDialog(wf) },
+    { group: "Tabs", icon: "sort", label: "Sort by title", action: () => send("sortWorkflow", { id: wf.id, by: "title" }) },
+    { group: "Tabs", icon: "globe2", label: "Sort by website", action: () => send("sortWorkflow", { id: wf.id, by: "site" }) },
+    { group: "Tabs", icon: "dedupe", label: "Remove duplicates", action: async () => {
         const r = await send("dedupeWorkflow", { id: wf.id });
         toast(r.result ? `Removed ${plural(r.result, "duplicate")}` : "No duplicates found", r.result ? undoAction : null);
       } },
-    { icon: "save", label: wf.autosave !== false ? "Turn autosave off" : "Turn autosave on",
+    { group: "Saving", icon: "save", label: wf.autosave !== false ? "Turn autosave off" : "Turn autosave on",
       action: () => send("setAutosave", { id: wf.id, value: wf.autosave === false }) },
     // Only with Settings → "Keep pinned tabs open": this workflow neither gets nor shares pinned tabs.
-    settings.keepPinnedTabs ? { icon: "pin", label: wf.noPins ? "Share pinned tabs again" : "Leave out pinned tabs",
+    settings.keepPinnedTabs ? { group: "Saving", icon: "pin", label: wf.noPins ? "Share pinned tabs again" : "Leave out pinned tabs",
       action: async () => {
         const r = await send("setNoPins", { id: wf.id, value: !wf.noPins });
         if (!r.ok) return toast("Couldn’t change it: " + r.error);
         toast(wf.noPins ? `“${wf.name}” gets and shares pinned tabs again`
           : `“${wf.name}” keeps its own pinned tabs – pinned tabs from other workflows stay out`);
       } } : null,
-    { icon: "eye", label: wf.hidden ? "Show in popup" : "Hide from popup",
+    { group: "Saving", icon: "eye", label: wf.hidden ? "Show in popup" : "Hide from popup",
       action: () => send("editWorkflow", { id: wf.id, hidden: !wf.hidden }) },
-    { icon: "download", label: "Download workflow", action: () => exportOne(wf) },
+    { group: "Saving", icon: "download", label: "Download workflow", action: () => exportOne(wf) },
     "sep",
-    { icon: "close", label: live ? "Close all tabs" : "Remove all tabs", danger: true, action: async () => {
+    { group: "Remove", icon: "close", label: live ? "Close all tabs" : "Remove all tabs", danger: true, action: async () => {
         if (!countTabs(wf)) return;
         const ok = await confirmDialog(live ? `Close all tabs in “${wf.name}”?` : `Remove all tabs from “${wf.name}”?`,
           live ? "This workflow is open right now, so its tabs will be closed in the browser too." : "The workflow itself stays, just empty.",
-          live ? "Close all" : "Remove all", true);
+          live ? "Close all" : "Remove all", true, wf);
         if (ok) { await send("clearWorkflow", { id: wf.id }); toast("Tabs moved to History & trash", undoAction); }
       } },
-    { icon: "trash", label: "Delete workflow", danger: true, action: () => deleteWorkflow(wf) }
-  ]);
+    { group: "Remove", icon: "trash", label: "Delete workflow", danger: true, action: () => deleteWorkflow(wf) }
+  ], { title: wf.name, icon: resolveIcon(wf.icon), color: wf.color, split: true });
 }
 
 
@@ -379,31 +410,52 @@ function cardMenu(anchor, wf) {
 function tabDialog({ title, text, name = "", url = "", target, submit }) {
   return new Promise(resolve => {
     const m = $("modal");
-    const nameIn = el("input", { type: "text", value: name, placeholder: "Name (optional – defaults to the website)", maxLength: 120 });
+    const nameIn = el("input", { type: "text", value: name, maxLength: 120 });
     const urlIn = el("input", { type: "text", value: url, placeholder: "https://example.com", spellcheck: false });
-    let select = null;
+    // The site's icon, and its address as the name you get if you leave that empty.
+    const siteIcon = el("span", { className: "link-icon" });
+    let site = null;
+    const showSite = () => {
+      const u = urlIn.value.trim(), full = !u || /^[a-z][a-z0-9+.-]*:/i.test(u) ? u : "https://" + u;
+      const h = /^https?:\/\/[^/\s]+\.[^/\s]+/i.test(full) ? hostOf(full) : "";
+      if (h === site) return;
+      site = h;
+      if (h) siteIcon.replaceChildren(favicon(full)); else siteIcon.innerHTML = svgIcon("globe", 16);
+      nameIn.placeholder = h || "Same as the website";
+    };
+    urlIn.addEventListener("input", () => { showSite(); err.textContent = ""; });
+    showSite();
+    let list = null;
     if (target !== undefined) {
-      select = el("select", { className: "field-select" });
-      select.append(el("option", { value: LOOSE, textContent: "No workflow (Unsorted tabs)" }));
-      for (const wf of sortedWorkflows()) select.append(el("option", { value: wf.id, textContent: wf.name, selected: wf.id === target }));
+      const option = (id, icon, name, tabs, color) => el("label", { className: "pick-row", ...(color ? { "data-color": color } : {}) }, [
+        el("input", { type: "radio", name: "tabTarget", value: id, checked: id === target }),
+        el("span", { className: "pick-icon", html: svgIcon(icon, 14) }),
+        el("span", { className: "pick-name", textContent: name }),
+        el("span", { className: "pick-count", textContent: `${tabs} tab${tabs === 1 ? "" : "s"}` }),
+        el("span", { className: "pick-check", html: svgIcon("check", 16) })
+      ]);
+      list = el("div", { className: "pick-list", role: "radiogroup", "aria-label": "Add to" }, [
+        option(LOOSE, "list", "Unsorted tabs", countTabs(looseWorkflow())),
+        ...sortedWorkflows().map(wf => option(wf.id, resolveIcon(wf.icon), wf.name, countTabs(wf), wf.color))
+      ]);
     }
     const err = el("div", { className: "field-error" });
     const done = v => { closeModal(); resolve(v); };
     const ok = () => {
       const u = urlIn.value.trim();
       if (!u) { err.textContent = "Enter a link."; return urlIn.focus(); }
-      done({ name: nameIn.value.trim(), url: u, target: select ? select.value : undefined });
+      done({ name: nameIn.value.trim(), url: u, target: list ? list.querySelector("input:checked").value : undefined });
     };
-    [nameIn, urlIn].forEach(i => i.addEventListener("keydown", e => { if (e.key === "Enter") ok(); }));
+    [nameIn, urlIn, list].forEach(i => i && i.addEventListener("keydown", e => { if (e.key === "Enter") ok(); }));
     const label = (txt, ctl) => el("label", { className: "field-col" }, [el("span", { textContent: txt }), ctl]);
     m.innerHTML = "";
-    m.append(el("div", { className: "dialog", role: "dialog", "aria-modal": "true" }, [
-      el("h2", { textContent: title }),
+    m.append(el("div", { className: "dialog tab-dialog", role: "dialog", "aria-modal": "true" }, [
+      dialogTitle(title, "globe"),
       text ? el("p", { textContent: text }) : null,
-      label("Name", nameIn),
-      label("Link", urlIn),
-      select ? label("Workflow", select) : null,
+      label("Link", el("span", { className: "link-field" }, [siteIcon, urlIn])),
       err,
+      label("Name (optional)", nameIn),
+      list ? el("div", { className: "field-col" }, [el("span", { textContent: "Add to" }), list]) : null,
       el("div", { className: "buttons" }, [
         el("button", { className: "btn ghost", textContent: "Cancel", on: { click: () => done(null) } }),
         el("button", { className: "btn primary", textContent: submit, on: { click: ok } })
@@ -417,8 +469,7 @@ function tabDialog({ title, text, name = "", url = "", target, submit }) {
 }
 
 async function newTabDialog(target = LOOSE) {
-  const r = await tabDialog({ title: "New tab", target, submit: "Add tab",
-    text: "Add a link to a workflow, or keep it in Unsorted tabs and drag it into a workflow later." });
+  const r = await tabDialog({ title: "New tab", target, submit: "Add tab" });
   if (!r) return;
   const dst = r.target === LOOSE ? looseWorkflow() : state.workflows[r.target];
   await send("addTab", { id: r.target, win: Math.max(0, ((dst && dst.windows) || []).length - 1), url: r.url, name: r.name });
@@ -444,6 +495,13 @@ function clearDropUi() {
 function rowBefore(ul, y, x) {
   const rows = [...ul.querySelectorAll(".tab-row")].filter(r => !r.classList.contains("hide") && r !== dragging.row
     && !(dragging.multi && r.classList.contains("picked")));
+  if (styled()) {
+    // Rows can sit in several columns: look in the column under the pointer.
+    const shown = rows.filter(r => r.offsetHeight);
+    const col = shown.filter(r => { const b = r.getBoundingClientRect(); return x >= b.left - 12 && x <= b.right + 12; });
+    const hit = col.find(r => { const b = r.getBoundingClientRect(); return y < b.top + b.height / 2; });
+    return hit || (col.length ? rows[rows.indexOf(col[col.length - 1]) + 1] || null : null);
+  }
   const grid = settings.density === "icons";
   for (const r of rows) {
     const b = r.getBoundingClientRect();
@@ -640,7 +698,7 @@ function chooseTarget({ title, text, excludeId }) {
     list.append(option("__new__", "plus", "New workflow…", "Create one and put the tabs there", "new"));
     m.innerHTML = "";
     m.append(el("div", { className: "dialog", role: "dialog", "aria-modal": "true" }, [
-      el("h2", { textContent: title }),
+      dialogTitle(title, "arrow"),
       text ? el("p", { textContent: text }) : null,
       list,
       el("div", { className: "buttons" }, [el("button", { className: "btn ghost", textContent: "Cancel", on: { click: () => done(null) } })])
@@ -753,52 +811,52 @@ function tabMenu(e, wf, wi, ti, t) {
   if (isPicked(wf.id, wi, ti) && n > 1) {
     return openMenuAt(e.clientX, e.clientY, [
       { heading: `${plural(n, "tab")} selected` },
-      { icon: "external", label: `Open ${n} tabs`, action: () => bulkAction("open") },
-      { icon: "arrow", label: "Move to…", action: () => bulkAction("move") },
-      { icon: "copy", label: "Copy to…", action: () => bulkAction("copy") },
-      { icon: "link", label: "Copy links", action: () => bulkAction("links") },
+      { icon: "external", group: "Selected tabs", label: `Open ${n} tabs`, action: () => bulkAction("open") },
+      { icon: "arrow", group: "Organise", label: "Move to…", action: () => bulkAction("move") },
+      { icon: "copy", group: "Organise", label: "Copy to…", action: () => bulkAction("copy") },
+      { icon: "link", group: "Selected tabs", label: "Copy links", action: () => bulkAction("links") },
       "sep",
-      { icon: "checks", label: "Select all", action: selectAllInSelected },
-      { icon: "close", label: "Deselect all", hint: "Esc", action: clearSelection },
+      { icon: "checks", group: "Selected tabs", label: "Select all", action: selectAllInSelected },
+      { icon: "close", group: "Selected tabs", label: "Deselect all", hint: "Esc", action: clearSelection },
       "sep",
-      { icon: "trash", label: `Delete ${n} tabs`, danger: true, action: () => bulkAction("remove") }
-    ]);
+      { icon: "trash", group: "Remove", label: `Delete ${n} tabs`, danger: true, action: () => bulkAction("remove") }
+    ], { icon: "checks" });
   }
   const live = isLive(wf);
   const one = [{ wf, items: [{ win: wi, idx: ti }] }];
   const dv = isDividerTab(t) ? dividerOf(t.url) : null;
   const picked = isPicked(wf.id, wi, ti);
   openMenuAt(e.clientX, e.clientY, [
-    { icon: "external", label: live ? "Go to tab" : "Open in a new tab", action: () => send("focusTab", { id: wf.id, win: wi, idx: ti }) },
-    dv ? { icon: "edit", label: "Edit divider", action: async () => {
+    { icon: "external", group: "This tab", label: live ? "Go to tab" : "Open in a new tab", action: () => send("focusTab", { id: wf.id, win: wi, idx: ti }) },
+    dv ? { icon: "edit", group: "This tab", label: "Edit divider", action: async () => {
           const r = await dividerDialog({ title: "Edit divider tab", text: dv.text, color: dv.color, kind: "tab" });
           if (r) send("editDivider", { id: wf.id, win: wi, idx: ti, text: r.text, color: r.color, kind: "tab" });
         } }
-       : { icon: "edit", label: "Edit name and link", action: () => editTabDialog(wf, wi, ti, t) },
-    dv ? null : { icon: "link", label: "Copy link", action: () => bulkAction("links", one) },
+       : { icon: "edit", group: "This tab", label: "Edit name and link", action: () => editTabDialog(wf, wi, ti, t) },
+    dv ? null : { icon: "link", group: "This tab", label: "Copy link", action: () => bulkAction("links", one) },
     "sep",
-    { icon: "arrow", label: "Move to…", action: () => bulkAction("move", one) },
-    { icon: "copy", label: "Copy to…", action: () => bulkAction("copy", one) },
-    { icon: "dedupe", label: "Duplicate", action: async () => {
+    { icon: "arrow", group: "Organise", label: "Move to…", action: () => bulkAction("move", one) },
+    { icon: "copy", group: "Organise", label: "Copy to…", action: () => bulkAction("copy", one) },
+    { icon: "dedupe", group: "Organise", label: "Duplicate", action: async () => {
         await send("moveTab", { from: { id: wf.id, win: wi, idx: ti }, to: { id: wf.id, win: wi, idx: ti + 1 }, copy: true });
         toast("Duplicated the tab", undoAction);
       } },
-    dv ? null : { icon: "divider", label: "Add a divider above", action: () => addDividerFlow(wf, wi, ti, !t.section) },
+    dv ? null : { icon: "divider", group: "Organise", label: "Add a divider above", action: () => addDividerFlow(wf, wi, ti, !t.section) },
     "sep",
-    { icon: "pin", label: t.pinned ? "Unpin tab" : "Pin tab", action: async () => {
+    { icon: "pin", group: "This tab", label: t.pinned ? "Unpin tab" : "Pin tab", action: async () => {
         await send("setTabPinned", { id: wf.id, win: wi, idx: ti, pinned: !t.pinned });
         toast(t.pinned ? "Unpinned the tab"
           : settings.keepPinnedTabs && !wf.noPins ? "Pinned – it now stays open in every workflow" : "Pinned the tab", undoAction);
       } },
-    { icon: picked ? "close" : "check", label: picked ? "Deselect" : "Select", hint: "Ctrl+click", action: () => toggleTabSelected(wf, wi, ti, false) },
-    n ? { icon: "close", label: "Deselect all", hint: "Esc", action: clearSelection } : null,
+    { icon: picked ? "close" : "check", group: "This tab", label: picked ? "Deselect" : "Select", hint: "Ctrl+click", action: () => toggleTabSelected(wf, wi, ti, false) },
+    n ? { icon: "close", group: "This tab", label: "Deselect all", hint: "Esc", action: clearSelection } : null,
     "sep",
-    { icon: "trash", label: live ? "Close tab" : (wf.id === LOOSE ? "Delete tab" : "Remove from workflow"), danger: true,
+    { icon: "trash", group: "Remove", label: live ? "Close tab" : (wf.id === LOOSE ? "Delete tab" : "Remove from workflow"), danger: true,
       action: async () => { await send("removeTab", { id: wf.id, win: wi, idx: ti }); toast(dv ? "Removed a divider" : "Removed a tab", undoAction); } }
-  ]);
+  ], { title: dv ? dv.text || "Divider" : shortTitle(t), icon: dv ? "divider" : "globe", color: wf.color });
 }
 
-// ---------- tips (? button, bottom-left) ----------
+// ---------- tips (? button, bottom-right) ----------
 const TAB_TIPS = [
   "Drag a tab to another workflow to move it – hold Ctrl while dropping to copy it",
   "Double-click a tab to open it; hover it for edit, open and remove",
@@ -826,13 +884,11 @@ const HELP = {
 };
 
 function renderHelp() {
-  let wrap = $("helpWrap");
-  if (!wrap) {
-    const btn = el("button", { id: "helpBtn", className: "help-btn", title: "Tips", "aria-label": "Tips", "aria-expanded": "false",
-      html: svgIcon("help", 17), on: { click: e => { e.stopPropagation(); toggleHelp(); } } });
-    wrap = el("div", { id: "helpWrap", className: "help-wrap" }, [el("div", { id: "helpPop", className: "help-pop hidden", role: "dialog" }), btn]);
-    $("boardView").append(wrap);
-    document.addEventListener("mousedown", e => { if (!wrap.contains(e.target)) toggleHelp(false); });
+  const btn = $("helpBtn");
+  if (!btn.firstChild) {
+    btn.innerHTML = svgIcon("help", 16);
+    btn.addEventListener("click", e => { e.stopPropagation(); toggleHelp(); });
+    document.addEventListener("mousedown", e => { if (!$("helpWrap").contains(e.target)) toggleHelp(false); });
   }
   const h = HELP[settings.display] || HELP.board;
   $("helpPop").replaceChildren(
@@ -853,7 +909,7 @@ function toggleHelp(force) {
 // ---------- rendering: board ----------
 function renderRow(wf, wi, ti, t, hidden, q) {
   const live = isLive(wf);
-  const label = t.name || t.title || t.url;
+  const label = styled() ? shortTitle(t) : t.name || t.title || t.url;
   const picked = isPicked(wf.id, wi, ti);
   const dv = isDividerTab(t) ? dividerOf(t.url) : null;
   // The site icon turns into a checkbox on hover (and for every tab once any tab is ticked).
@@ -1019,7 +1075,51 @@ function sharedPinsBlock(q) {
   ]);
 }
 
+function collapseButton(wf, card, isCollapsed) {
+  const btn = el("button", { className: "iconbtn flat collapse", title: isCollapsed ? "Expand" : "Collapse", "aria-expanded": String(!isCollapsed), html: svgIcon("chevron", 16),
+    on: { click: () => {
+      const shut = !collapsed.has(wf.id);
+      shut ? collapsed.add(wf.id) : collapsed.delete(wf.id);
+      writeLocal("tm-collapsed", [...collapsed]);
+      chrome.storage.local.set({ collapsed: [...collapsed], layoutAt: Date.now() });
+      btn.title = shut ? "Expand" : "Collapse";
+      btn.setAttribute("aria-expanded", String(!shut));
+      const height = animateCollapse(card, shut);
+      if (!shut) makeRoomBelow(card, height);
+    } } });
+  return btn;
+}
+
+async function clearLoose(n) {
+  if (await confirmDialog("Delete all unsorted tabs?", `${plural(n, "tab")} will be removed.`, "Delete", true)) send("clearWorkflow", { id: LOOSE });
+}
+
+// The "Add tab" line at the end of a workflow.
+function addTabFoot(wf) {
+  const foot = el("div", { className: "card-foot" });
+  const slot = el("div", { className: "add-slot" });
+  const showAddLink = () => slot.replaceChildren(el("button", { className: "add-link", html: svgIcon("plus", 14) + "Add tab", on: { click: showAddInput } }));
+  const showAddInput = () => {
+    const input = el("input", { type: "text", placeholder: "Paste a link and press Enter" });
+    const submit = async () => {
+      const url = input.value.trim();
+      if (!url) return showAddLink();
+      await send("addTab", { id: wf.id, win: Math.max(0, (wf.windows || []).length - 1), url });
+      toast(`Added to “${wf.name}”`);
+    };
+    input.addEventListener("keydown", e => { if (e.key === "Enter") submit(); if (e.key === "Escape") showAddLink(); });
+    input.addEventListener("blur", () => { if (!input.value.trim()) showAddLink(); });
+    slot.replaceChildren(el("div", { className: "add-tab" }, [input,
+      el("button", { className: "btn sm primary", textContent: "Add", on: { mousedown: e => e.preventDefault(), click: submit } })]));
+    input.focus();
+  };
+  showAddLink();
+  foot.append(slot);
+  return foot;
+}
+
 function renderCard(wf, i) {
+  if (styled()) return renderStyledCard(wf, i);
   const q = query.trim().toLowerCase();
   const active = isActive(wf), live = isLive(wf);
   const nameMatch = !!q && (wf.name + " " + (wf.note || "") + " " + (wf.tags || []).join(" ")).toLowerCase().includes(q);
@@ -1044,16 +1144,7 @@ function renderCard(wf, i) {
       title: "Leaves out pinned tabs: keeps its own pinned tabs, and pinned tabs from other workflows stay out" }) : null
   ]);
 
-  const collapseBtn = el("button", { className: "iconbtn flat collapse", title: isCollapsed ? "Expand" : "Collapse", html: svgIcon("chevron", 16),
-    on: { click: () => {
-      const shut = !collapsed.has(wf.id);
-      shut ? collapsed.add(wf.id) : collapsed.delete(wf.id);
-      writeLocal("tm-collapsed", [...collapsed]);
-      chrome.storage.local.set({ collapsed: [...collapsed], layoutAt: Date.now() });
-      collapseBtn.title = shut ? "Expand" : "Collapse";
-      const height = animateCollapse(card, shut);
-      if (!shut) makeRoomBelow(card, height);
-    } } });
+  const collapseBtn = collapseButton(wf, card, isCollapsed);
 
   const head = loose ? el("div", { className: "card-head" }, [
     el("div", { className: "tile", html: svgIcon("list", 19) }),
@@ -1064,9 +1155,7 @@ function renderCard(wf, i) {
     el("div", { className: "card-actions" }, [
       el("button", { className: "iconbtn flat", title: "New tab", html: svgIcon("plus", 16), on: { click: () => newTabDialog(LOOSE) } }),
       tabsN ? el("button", { className: "iconbtn flat danger", title: "Delete all unsorted tabs", html: svgIcon("trash", 15),
-        on: { click: async () => {
-          if (await confirmDialog("Delete all unsorted tabs?", `${plural(tabsN, "tab")} will be removed.`, "Delete", true)) send("clearWorkflow", { id: LOOSE });
-        } } }) : null,
+        on: { click: () => clearLoose(tabsN) } }) : null,
       collapseBtn
     ])
   ]) : el("div", { className: "card-head" }, [
@@ -1117,28 +1206,7 @@ function renderCard(wf, i) {
     body.append(ul);
   });
 
-  // add-tab footer
-  const foot = el("div", { className: "card-foot" });
-  const showAddLink = () => {
-    foot.innerHTML = "";
-    foot.append(el("button", { className: "add-link", html: svgIcon("plus", 14) + "Add tab", on: { click: showAddInput } }));
-  };
-  const showAddInput = () => {
-    const input = el("input", { type: "text", placeholder: "Paste a link and press Enter" });
-    const submit = async () => {
-      const url = input.value.trim();
-      if (!url) return showAddLink();
-      await send("addTab", { id: wf.id, win: Math.max(0, (wf.windows || []).length - 1), url });
-      toast(`Added to “${wf.name}”`);
-    };
-    input.addEventListener("keydown", e => { if (e.key === "Enter") submit(); if (e.key === "Escape") showAddLink(); });
-    input.addEventListener("blur", () => { if (!input.value.trim()) showAddLink(); });
-    foot.innerHTML = "";
-    foot.append(el("div", { className: "add-tab" }, [input,
-      el("button", { className: "btn sm primary", textContent: "Add", on: { mousedown: e => e.preventDefault(), click: submit } })]));
-    input.focus();
-  };
-  showAddLink();
+  const foot = addTabFoot(wf);
 
   card.append(head, ...(loose ? [] : cardExtras(wf)), body, foot);
   attachCardDrop(card, head, wf);
@@ -1149,16 +1217,15 @@ function renderCard(wf, i) {
   return card;
 }
 
-function renderSub() {
-  const list = sortedWorkflows();
-  const tabs = list.reduce((n, w) => n + countTabs(w), 0);
-  $("sub").textContent = `${plural(list.length, "workflow")} · ${plural(tabs, "saved tab")} · autosave ${settings.autosaveEnabled ? "on" : "paused"}`;
-}
 
+let boardStale = false;
 function renderBoard() {
   const canvasMode = settings.display === "canvas";
   if (canvasMode && !canvasLoaded) { loadCanvas().then(renderBoard); return; }
   if (dragging || movingCard) { pendingRender = true; return; }
+  // In History or Settings the board isn't on screen, so its cards can't be measured: drawn when you come back.
+  if ($("boardView").classList.contains("hidden")) { boardStale = true; renderPreview(); return; }
+  boardStale = false;
   pruneSelection();
   renderSelBar();
   const board = $("board");
@@ -1166,21 +1233,29 @@ function renderBoard() {
   const scrolls = new Map([...board.querySelectorAll(".card")]
     .map(c => [c.dataset.id, c.querySelector(".card-body").scrollTop]).filter(([, y]) => y));
   const pageX = window.scrollX, pageY = window.scrollY;
+  const avail = boardAvail();           // measured now: with the new cards in, it would lay out all of them once more
   board.innerHTML = "";
   board.removeAttribute("style");
   board.classList.toggle("animate", firstRender);
   firstRender = false;
   const list = sortedWorkflows();
   $("emptyBoard").classList.toggle("hidden", list.length > 0 || state.looseTabs.length > 0);
-  const cards = (list.length || state.looseTabs.length) ? [looseWorkflow(), ...list] : [];
+  const cards = boardCards();
   const host = canvasMode ? el("div", { className: "canvas-world" }) : board;
   if (canvasMode) board.append(host);
   cards.forEach((wf, i) => host.append(renderCard(wf, i)));
+  const oldControls = $("dock").querySelector(".canvas-controls");
+  if (oldControls) oldControls.remove();
   if (canvasMode) {
     layoutCanvas([...host.children]);
-    board.append(canvasControls());
+    $("dock").append(canvasControls());
     applyView();
-  } else { applyBoardZoom(); applyBoardWidth(); }
+    if (fitOnce) { fitOnce = false; requestAnimationFrame(fitCanvas); }
+  } else {
+    applyBoardZoom();
+    sizeBoard(board, avail, boardWidth());
+    if (boardAvail() !== avail) applyBoardWidth();      // the scrollbar came or went
+  }
   for (const c of board.querySelectorAll(".card")) {
     if (scrolls.has(c.dataset.id)) c.querySelector(".card-body").scrollTop = scrolls.get(c.dataset.id);
   }
@@ -1193,14 +1268,20 @@ function renderBoard() {
     : "";
   $("hint").classList.toggle("hidden", !q);
   renderHelp();
-  renderSub();
+}
+
+// The cards in the order they're drawn. The canvas goes from old to new (see layoutCanvas).
+function boardCards() {
+  const list = sortedWorkflows();
+  if (!list.length && !state.looseTabs.length) return [];
+  return styled() && settings.display !== "canvas" ? styledOrder(list) : [looseWorkflow(), ...list];
 }
 
 // ---------- rendering: settings ----------
 function segText(key, options) {
-  const seg = el("div", { className: "seg text" });
+  const seg = el("div", { className: "seg text", "data-key": key });
   for (const [value, label] of options) {
-    seg.append(el("button", { type: "button", textContent: label, className: settings[key] === value ? "on" : "",
+    seg.append(el("button", { type: "button", textContent: label, className: settings[key] === value ? "on" : "", "data-value": value,
       on: { click: () => setSetting(key, value) } }));
   }
   return seg;
@@ -1238,6 +1319,7 @@ const ACCENTS = [
 // ---------- Settings: side menu + pages ----------
 const SETTINGS_PAGES = [
   ["appearance", "Appearance", "brush"],
+  ["profiles", "Profiles", "user"],
   ["saving", "Saving", "save"],
   ["switching", "Switching", "switch"],
   ["backups", "Backups", "calendar"],
@@ -1257,26 +1339,124 @@ function openSettingsPage(id) {
 
 let settingsRenderId = 0;
 let lastSettingsPage = null;
-async function renderSettings() {
+let settingsQuery = "";
+const setSection = (title, rows) => el("section", { className: "set-section" }, [title ? el("h2", { textContent: title }) : null, ...rows]);
+
+async function renderSettings(samePreview = false) {
   const myId = ++settingsRenderId;
-  const section = (title, rows) => el("section", { className: "set-section" }, [title ? el("h2", { textContent: title }) : null, ...rows]);
   const page = SETTINGS_PAGES.find(p => p[0] === settingsPage) || SETTINGS_PAGES[0];
-  const content = await settingsPageContent(page[0], section);
+  const content = settingsQuery ? await settingsResults(settingsQuery) : await settingsPageContent(page[0], setSection);
   if (myId !== settingsRenderId) return;          // a newer render started meanwhile
 
-  const nav = el("nav", { className: "set-nav", "aria-label": "Settings" }, SETTINGS_PAGES.map(([id, label, icon, badge]) =>
-    el("button", { className: "set-nav-item" + (id === page[0] ? " on" : ""), html: svgIcon(icon, 16), "aria-current": id === page[0] ? "page" : null,
-      on: { click: () => openSettingsPage(id) } }, [el("span", { textContent: label }), badge ? el("span", { className: "beta-badge", textContent: badge }) : null])));
+  const search = el("label", { className: "ctl box set-search" }, [el("span", { html: svgIcon("search", 15) }),
+    el("input", { type: "search", id: "setSearch", placeholder: "Search settings", "aria-label": "Search settings", autocomplete: "off", value: settingsQuery, on: {
+      input: e => { settingsQuery = e.target.value.trim(); renderSettings(); },
+      keydown: e => { if (e.key === "Escape" && settingsQuery) { e.stopPropagation(); settingsQuery = ""; renderSettings(); } }
+    } })]);
+  const nav = el("nav", { className: "set-nav", "aria-label": "Settings" }, SETTINGS_PAGES.map(([id, label, icon, badge]) => {
+    const on = id === page[0] && !settingsQuery;
+    return el("button", { className: "set-nav-item" + (on ? " on" : ""), html: svgIcon(icon, 16), "aria-current": on ? "page" : null,
+      on: { click: () => { settingsQuery = ""; openSettingsPage(id); } } }, [el("span", { textContent: label }), badge ? el("span", { className: "nav-badge", textContent: badge }) : null]);
+  }));
   const target = $("settings");
+  const drawn = samePreview && target.querySelector(".preview-page");      // drawing the small board again is slow
+  const old = $("setSearch"), typing = old && document.activeElement === old;
+  const caret = typing ? [old.value, old.selectionStart, old.selectionEnd] : null;
   const fresh = !target.querySelector(".settings-layout");
   // Opening Settings or switching to another page animates; a redraw of the same page (a setting changed) doesn't.
   const switched = !fresh && lastSettingsPage !== page[0];
   lastSettingsPage = page[0];
-  target.replaceChildren(el("div", { className: "settings-layout" }, [
-    nav,
-    el("div", { className: "set-panel" + (fresh ? "" : switched ? " page-in" : " no-anim") }, [el("h1", { className: "set-page-title" }, [page[1], page[3] ? el("span", { className: "beta-badge big", textContent: page[3] }) : null]), ...content])
+  const side = settingsQuery ? null : page[0] === "appearance" ? previewPanel() : page[0] === "profiles" && settings.profilesEnabled ? newProfileForm() : null;
+  target.replaceChildren(el("div", { className: "settings-layout" + (side ? " with-side" : "") }, [
+    el("div", { className: "set-side" }, [search, nav]),
+    el("div", { className: "set-panel" + (fresh ? "" : switched ? " page-in" : " no-anim") },
+      [el("h1", { className: "set-page-title" }, [settingsQuery ? "Search" : page[1], page[3] && !settingsQuery ? el("span", { className: "nav-badge", textContent: page[3] }) : null]), ...content]),
+    side
   ]));
+  if (caret) { const i = $("setSearch"); i.value = caret[0]; i.focus(); try { i.setSelectionRange(caret[1], caret[2]); } catch (_) {} }
   moveSlider(nav, "settingsNav");      // the menu is rebuilt: its highlight slides from the page you were on
+  const box = drawn && target.querySelector(".preview-box");
+  if (box) box.replaceChildren(drawn); else renderPreview();
+}
+
+// Settings search: the rows of every page whose name or description has the words. A result opens its page.
+async function settingsResults(q) {
+  const words = q.toLowerCase().split(/\s+/);
+  const out = [];
+  for (const [id, label] of SETTINGS_PAGES) {
+    // The Sync page depends on how you connect, so it's found by what it offers instead of by its rows.
+    const rows = id === "sync"
+      ? [["How to sync", SYNC_METHODS.map(m => m[1]).join(", ")], ["Passphrase and connection", "Connect, disconnect, encryption"], ["Sync settings", "Also sync your settings with your other browsers"], ["Connected browsers", "Browsers using the same synced copy"]]
+      : (await settingsPageContent(id, setSection)).flatMap(n => [...n.querySelectorAll(".set-row")]).map(r => {
+          const t = r.querySelector(".set-label"), d = r.querySelector(".set-desc");
+          return t && [t.textContent, d ? d.textContent : ""];
+        }).filter(Boolean);
+    for (const [t, d] of rows) if (words.every(w => `${t} ${d} ${label}`.toLowerCase().includes(w))) out.push({ id, page: label, t, d });
+  }
+  return [setSection(null, out.length ? out.map(r => el("button", { type: "button", className: "set-row set-result", on: { click: () => {
+    settingsQuery = "";
+    openSettingsPage(r.id);
+    setTimeout(() => {
+      const hit = [...$("settings").querySelectorAll(".set-row")].find(x => x.querySelector(".set-label") && x.querySelector(".set-label").textContent === r.t);
+      if (hit) { hit.scrollIntoView({ block: "center" }); hit.classList.add("found"); }
+    }, 120);
+  } } }, [el("div", { className: "set-text" }, [el("div", { className: "set-label", textContent: r.t }), r.d ? el("div", { className: "set-desc", textContent: r.d }) : null]),
+    el("span", { className: "set-desc", textContent: r.page })]))
+    : [el("div", { className: "set-row muted", textContent: `No setting matches “${q}”` })])];
+}
+
+// ---------- Appearance: pictures of the choices, and a small live board ----------
+const thumbRect = (x, y, w, h, c = "t2", r = 2) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" class="${c}"/>`;
+const thumbLines = (x, y, w, n, c = "t3") => Array.from({ length: n }, (_, k) => thumbRect(x, y + k * 8, w - (k % 3) * 8, 3, c, 1)).join("");
+const LAYOUT_THUMBS = {
+  board: [0, 1, 2, 3].map(k => thumbRect(12 + k * 38, 12, 34, [60, 44, 52, 30][k])).join(""),
+  list: [0, 1, 2, 3].map(k => thumbRect(28, 12 + k * 16, 116, 12)).join(""),
+  canvas: thumbRect(14, 14, 60, 38) + thumbRect(84, 24, 34, 48) + thumbRect(128, 10, 30, 30) + thumbRect(30, 60, 40, 14)
+};
+const STYLE_THUMBS = {
+  classic: thumbRect(46, 12, 80, 62, "t1", 5) + thumbRect(46, 12, 3, 62, "tb", 1) + thumbRect(56, 19, 12, 12, "t3", 3) + thumbRect(72, 22, 34, 4, "t4") + thumbLines(56, 40, 60, 4),
+  folders: thumbRect(46, 12, 36, 16, "tr", 4) + thumbRect(46, 24, 80, 50, "t1", 4) + thumbRect(46, 24, 80, 2, "tr", 0) + thumbLines(54, 34, 64, 5),
+  sites: thumbRect(46, 12, 80, 62, "ti", 5) + thumbRect(54, 20, 40, 5, "tj") + thumbRect(54, 34, 6, 6, "tr") + thumbRect(64, 35, 30, 4, "tk") + thumbRect(56, 43, 1, 24, "tl", 0) + thumbLines(64, 45, 50, 3, "tl")
+};
+const PALETTE_THUMBS = {
+  classic: thumbRect(50, 12, 72, 62, "t1", 5) + thumbRect(57, 19, 40, 4, "t4") + thumbLines(57, 32, 56, 5),
+  preview: thumbRect(26, 12, 120, 62, "t1", 5) + thumbRect(33, 19, 50, 4, "t4") + thumbRect(76, 28, 1, 46, "t3", 0) + thumbLines(33, 34, 36, 5)
+    + thumbRect(84, 33, 10, 10, "tb", 3) + thumbRect(98, 36, 34, 4, "t4") + thumbLines(84, 50, 52, 3),
+  side: thumbRect(104, 6, 58, 72, "t1", 5) + thumbRect(110, 13, 30, 4, "t4") + thumbRect(110, 24, 6, 6, "tr") + thumbRect(120, 25, 32, 4, "t3")
+    + thumbRect(110, 34, 6, 6, "tb") + thumbRect(120, 35, 32, 4, "t4") + thumbLines(124, 45, 30, 3) + [0, 1, 2, 3].map(k => thumbRect(110 + k * 12, 68, 8, 6)).join("")
+};
+function thumbCtl(key, options, pics) {
+  return el("div", { className: "thumbs", role: "radiogroup" }, options.map(([v, label]) => el("button", { type: "button", role: "radio", className: "thumb" + (settings[key] === v ? " on" : ""),
+    "aria-checked": String(settings[key] === v), html: `<svg viewBox="0 0 172 84" aria-hidden="true">${pics[v]}</svg><span>${label}</span>`, on: { click: () => setSetting(key, v) } })));
+}
+const BACKGROUNDS = [["plain", "Plain"], ["dots", "Dots"], ["grid", "Grid"], ["graph", "Graph paper"], ["lines", "Ruled lines"],
+  ["diagonal", "Diagonal lines"], ["gradient", "Soft gradient"], ["aurora", "Aurora"], ["sunset", "Sunset"]];
+
+const previewPanel = () => el("section", { className: "preview", "aria-hidden": "true", inert: true }, [
+  el("div", { className: "preview-box" }), el("div", { className: "preview-note", textContent: "Preview of your board, updates as you change things" })]);
+
+// Your real workflows, drawn on a page 1440 px wide and scaled down.
+function renderPreview() {
+  const box = document.querySelector(".preview-box");
+  if (!box || !box.clientWidth) return;
+  const canvasMode = settings.display === "canvas";
+  if (canvasMode && !canvasLoaded) { loadCanvas().then(renderPreview); return; }
+  const scale = box.clientWidth / 1440;
+  const board = el("div", { className: "board" });
+  const page = el("div", { className: "preview-page bg-sample", "data-bg": settings.background, style: `transform:scale(${scale});height:${box.clientHeight / scale}px` }, [board]);
+  box.replaceChildren(page);
+  const host = canvasMode ? el("div", { className: "canvas-world" }) : board;
+  if (canvasMode) board.append(host);
+  boardCards().forEach((wf, i) => host.append(renderCard(wf, i)));
+  if (!canvasMode) { sizeBoard(board, 1392, boardWidth()); return; }
+  layoutCanvas([...host.children]);
+  const cards = [...host.children].filter(c => canvas.pos[c.dataset.id]);
+  if (!cards.length) return;
+  // From the top left of your workflows, zoomed out to show about two rows.
+  const x = Math.min(...cards.map(c => canvas.pos[c.dataset.id].x)), y = Math.min(...cards.map(c => canvas.pos[c.dataset.id].y));
+  const right = Math.max(...cards.map(c => canvas.pos[c.dataset.id].x + c.offsetWidth));
+  const z = Math.min(1, Math.max(0.5, 1392 / (right - x)));
+  host.style.transform = `translate(${24 - x * z}px, ${24 - y * z}px) scale(${z})`;
 }
 
 async function settingsPageContent(id, section) {
@@ -1284,24 +1464,30 @@ async function settingsPageContent(id, section) {
     const swatches = el("div", { className: "swatches" },
       ACCENTS.map(([v, bg, label]) => el("button", { className: "swatch" + (settings.accent === v ? " on" : ""), title: label,
         style: `background:${bg}`, "aria-label": label, on: { click: () => setSetting("accent", v) } })));
+    const tiles = el("div", { className: "bg-tiles", role: "radiogroup", "aria-label": "Background" }, BACKGROUNDS.map(([v, label]) => el("button", { type: "button", role: "radio",
+      "aria-checked": String(settings.background === v), className: "bg-tile bg-sample" + (settings.background === v ? " on" : ""), "data-bg": v, title: label, "aria-label": label,
+      on: { click: () => setSetting("background", v) } })));
+    const density = segText("density", [["compact", "Compact"], ["comfortable", "Comfortable"], ["detailed", "Detailed"], ["icons", "Icons"]]);
+    if (styled()) density.inert = true;
+    const densityRow = row("Tab display", styled() ? "Used by Classic" : "How much each tab shows", density);
+    densityRow.classList.toggle("dim", styled());
     return [
-      section("Theme & colours", [
-        row("Theme", "Light, dark, or follow your system setting.", segText("theme", [["system", "System"], ["light", "Light"], ["dark", "Dark"]])),
-        row("Accent colour", "Used for buttons, the open workflow and switches.", swatches),
-        row("Background", "Background of this page. Patterns move with the canvas.", selectCtl("background", [["plain", "Plain"], ["dots", "Dots"], ["grid", "Grid"], ["graph", "Graph paper"], ["lines", "Ruled lines"],
-          ["diagonal", "Diagonal lines"], ["gradient", "Soft gradient (accent)"], ["aurora", "Aurora"], ["sunset", "Sunset"]]))
+      section("Theme and colours", [
+        row("Theme", null, segText("theme", [["system", "System"], ["light", "Light"], ["dark", "Dark"]])),
+        row("Accent colour", null, swatches),
+        row("Background", (BACKGROUNDS.find(b => b[0] === settings.background) || ["", ""])[1], tiles)
       ]),
       section("Workflows page", [
-        row("Layout", "Board: columns that resize with the window. List: one column. Canvas: drag workflows anywhere on an endless canvas.", segText("display", [["board", "Board"], ["list", "List"], ["canvas", "Canvas"]])),
-        row("Tab display", "Compact: one line per tab. Comfortable: title and website. Detailed: title, full link and position. Icons: a grid of site icons (hover for the name).",
-          segText("density", [["compact", "Compact"], ["comfortable", "Comfortable"], ["detailed", "Detailed"], ["icons", "Icons"]])),
-        row("Sync layout", "With sync on: share collapsed workflows, canvas positions and sizes, and column width with your other browsers.", switchCtl("syncLayout"))
-      ]),
-      section("Motion", [
-        row("Reduce motion", "Turn off animations, sliding highlights and page transitions here and in the popup. Your system’s “reduce motion” setting is always respected too.", switchCtl("reduceMotion"))
+        row("Layout", "How workflows are arranged", thumbCtl("display", [["board", "Board"], ["list", "List"], ["canvas", "Canvas"]], LAYOUT_THUMBS)),
+        row("Layout style", "How each workflow looks", thumbCtl("layoutStyle", [["classic", "Classic"], ["folders", "Folders"], ["sites", "Sites"]], STYLE_THUMBS)),
+        row("Command panel", "How it looks here and on websites", thumbCtl("paletteStyle", [["classic", "Classic"], ["preview", "Preview"], ["side", "Side panel"]], PALETTE_THUMBS)),
+        densityRow,
+        row("Sync layout", "Share positions, sizes and collapsed workflows with your other browsers", switchCtl("syncLayout")),
+        row("Reduce motion", "Your system setting is always respected too", switchCtl("reduceMotion"))
       ])
     ];
   }
+  if (id === "profiles") return profilesPage(section);
   if (id === "saving") {
     return [section("Autosave", [
       row("Autosave", "Save the session (and the open workflow, if its autosave is on) on every tab change.", switchCtl("autosaveEnabled")),
@@ -1341,7 +1527,7 @@ async function settingsPageContent(id, section) {
     const fileBtn = el("button", { className: "btn sm", html: svgIcon("upload", 14) + "Import", on: { click: () => $("fileInput").click() } });
     const exportBtn = el("button", { className: "btn sm", html: svgIcon("download", 14) + "Export all", on: { click: exportAll } });
     const wipeBtn = el("button", { className: "btn sm danger", html: svgIcon("trash", 14) + "Delete all", on: { click: async () => {
-      if (await confirmDialog("Delete all workflows?", "Every saved workflow and the session backup will be removed. Your open tabs stay open.", "Delete everything", true)) {
+      if (await confirmDialog(manyProfiles() ? `Delete all workflows in “${activeProfile().name}”?` : "Delete all workflows?", "Every saved workflow and the session backup will be removed. Your open tabs stay open." + (manyProfiles() ? " Your other profiles aren’t touched." : ""), "Delete everything", true)) {
         await send("clearAllData");
         toast("All workflows deleted", undoAction);
       }
@@ -1361,11 +1547,11 @@ async function settingsPageContent(id, section) {
       section("Reset", [
         row("Reset settings", "Put every setting back to how it was when you installed Tab Workflows. Your workflows stay.",
           el("button", { className: "btn sm", html: svgIcon("undo", 14) + "Reset settings", on: { click: async () => {
-            if (!(await confirmDialog("Reset all settings?", "Theme, layout, autosave, switching, backups, sync method and every other setting go back to their defaults. Your workflows, tabs and canvas layout are not touched.", "Reset settings"))) return;
+            if (!(await confirmDialog("Reset all settings?", "Theme, layout, autosave, switching, backups, sync method and every other setting go back to their defaults. Your workflows, profiles, tabs and canvas layout are not touched.", "Reset settings"))) return;
             await chrome.storage.local.set({ settings: {} });
             toast("Settings reset to defaults");
           } } })),
-        row("Delete everything", "Remove all workflows and the session backup.", wipeBtn)
+        row("Delete everything", manyProfiles() ? `Remove all workflows of “${activeProfile().name}”, the profile in use.` : "Remove all workflows and the session backup.", wipeBtn)
       ])
     ];
   }
@@ -1379,6 +1565,7 @@ async function settingsPageContent(id, section) {
     section("Tab Workflows", [
       row("Version " + version, `${(bytes / 1024).toFixed(1)} KB stored on this device`,
         notice ? el("button", { className: "btn sm primary", textContent: `Update to ${notice.latest}`, on: { click: () => showUpdateScreen(notice) } }) : el("span")),
+      row("What’s new", "What was added, changed and removed in the last updates.", el("button", { className: "btn sm", textContent: "Show", on: { click: () => showWhatsNew("0") } })),
       row("Welcome screen", "The short introduction shown after installing.", el("button", { className: "btn sm", textContent: "Show", on: { click: () => showWelcome() } }))
     ]),
     section("Keyboard", [
@@ -1397,6 +1584,12 @@ async function settingsPageContent(id, section) {
 }
 
 // ---------- Sync page ----------
+// The synced copy belongs to one profile; in the others sync waits (see syncPausedReason in profiles.js).
+function syncWaits() {
+  if (!manyProfiles() || profiles.active === profiles.syncId) return "";
+  const p = profiles.list.find(x => x.id === profiles.syncId);
+  return `Sync is for the profile “${p ? p.name : "?"}”. It continues when you switch back to it.`;
+}
 const SYNC_METHODS = [
   ["off", "Off", "close", "Workflows stay in this browser only."],
   ["chrome", "Chrome profile", "cloud", "Chrome only. Follows your Chrome account to other computers (up to about 100 KB)."],
@@ -1574,6 +1767,7 @@ async function syncPage(section) {
   const method = settings.syncMethod || "off";
   const multi = MULTI_SYNC.includes(method);
   const out = [];
+  if (method !== "off" && syncWaits()) out.push(el("div", { className: "beta-note" }, [el("span", { textContent: syncWaits() })]));
   out.push(el("div", { className: "beta-note" }, [el("span", { className: "beta-badge", textContent: "Beta" }),
     el("span", { textContent: "Sync between browsers is new and still being tested. Backups and the 3 backup copies per workflow keep you safe if something goes wrong." })]));
   if (syncKicked) {
@@ -2061,7 +2255,7 @@ async function fileEditingBlocked() {
 
 let folderSyncing = false;
 async function folderSyncNow({ ask = false, force = false, passphrase = "" } = {}) {
-  if (settings.syncMethod !== "folder" || folderSyncing) return null;
+  if (settings.syncMethod !== "folder" || folderSyncing || syncWaits()) return null;
   const status = async st => { const s = { at: Date.now(), method: "folder", ...st }; await chrome.storage.local.set({ multiSyncStatus: s }); return s; };
   const handle = await idbGet("syncFolder").catch(() => null);
   if (!handle) return status({ ok: false, error: "Choose a folder first." });
@@ -2120,20 +2314,40 @@ let canvasSaveTimer;
 async function loadCanvas() {
   try {
     const { canvas: c } = await chrome.storage.local.get(CANVAS_KEY);
-    if (c) canvas = { x: 0, y: 0, zoom: 1, ...c, pos: { ...(c.pos || {}) } };
+    canvas = { x: 0, y: 0, zoom: 1, ...c, pos: { ...((c && c.pos) || {}) } };
+    canvas.classicPos = canvas.pos;
+    useStylePositions();
   } catch (_) {}
   zTop = Math.max(1, ...Object.values(canvas.pos).map(p => p.z || 1));
   canvasLoaded = true;
 }
 
+// Cards have other sizes in Folders and Sites, so each of those remembers its own places on the canvas
+// (the first time they're arranged in columns). `canvas.pos` is always the map of the style in use.
+let fitOnce = false;
+function useStylePositions() {
+  const s = layoutStyle();
+  if (s === "classic") { canvas.pos = canvas.classicPos; return; }
+  canvas.styles = canvas.styles || {};
+  if (!canvas.styles[s]) { canvas.styles[s] = {}; fitOnce = true; }
+  canvas.pos = canvas.styles[s];
+}
+const PAGE_ID = Math.random().toString(36).slice(2);   // tells this page's own saves from another Session Manager's
+const canvasToSave = () => { const { classicPos, ...c } = canvas; return { ...c, pos: classicPos || c.pos, by: PAGE_ID }; };
+
 let layoutChanged = false;      // a workflow was moved or resized by hand since the last save
 function saveCanvas(changed = false) {
   layoutChanged = layoutChanged || changed;
   clearTimeout(canvasSaveTimer);
-  canvasSaveTimer = setTimeout(() => {
-    chrome.storage.local.set({ [CANVAS_KEY]: canvas, ...(layoutChanged ? { layoutAt: Date.now() } : {}) });
-    layoutChanged = false;
-  }, 250);
+  canvasSaveTimer = setTimeout(flushCanvas, 250);
+}
+async function flushCanvas() {
+  if (!canvasSaveTimer) return;
+  clearTimeout(canvasSaveTimer);
+  canvasSaveTimer = null;
+  const at = layoutChanged ? { layoutAt: Date.now() } : {};
+  layoutChanged = false;
+  await chrome.storage.local.set({ [CANVAS_KEY]: canvasToSave(), ...at });
 }
 
 function applyView() {
@@ -2145,14 +2359,14 @@ function applyView() {
   board.style.setProperty("--px", canvas.x + "px");
   board.style.setProperty("--py", canvas.y + "px");
   board.style.setProperty("--z", canvas.zoom);
-  const z = board.querySelector(".zoom-label");
+  const z = $("dock").querySelector(".canvas-controls .zoom-label");
   if (z) z.textContent = Math.round(canvas.zoom * 100) + "%";
 }
 
 // Place cards that don't have a spot yet, and make sure no two workflows overlap.
 // `cards` comes oldest first (sortedWorkflows), so when two overlap the newer one moves to a free spot.
 function layoutCanvas(cards) {
-  const COLW = 360, GAP = 20, COLS = 4;
+  const GAP = styled() ? 24 : 20, COLW = styled() ? 392 + GAP : 360, COLS = 4;
   const apply = c => {
     const p = canvas.pos[c.dataset.id];
     c.style.left = p.x + "px";
@@ -2160,7 +2374,8 @@ function layoutCanvas(cards) {
     c.style.zIndex = p.z || 1;
     if (p.w) c.style.width = p.w + "px";
     // A height you dragged is the most it grows to: with fewer tabs it shrinks to fit, so no empty gap.
-    if (p.h) c.style.maxHeight = p.h + "px";
+    // (Folders and Sites show fewer rows instead, see renderStyledCard.)
+    if (p.h && !styled()) c.style.maxHeight = p.h + "px";
   };
   const placed = cards.filter(c => canvas.pos[c.dataset.id]);
   const unplaced = cards.filter(c => !canvas.pos[c.dataset.id]);
@@ -2191,11 +2406,16 @@ function layoutCanvas(cards) {
   if (unplaced.length && !placed.length) {
     // Nothing placed yet (first time, or "Tidy up"): tidy columns.
     const colY = Array(COLS).fill(24);
-    for (const c of unplaced) {
-      const col = colY.indexOf(Math.min(...colY));
-      canvas.pos[c.dataset.id] = { x: 24 + col * COLW, y: colY[col], z: ++zTop };
+    // Folders and Sites: the open workflow comes first, twice as wide when it has many tabs. Unsorted tabs come last.
+    const rank = c => (c.classList.contains("active") ? 0 : c.dataset.id === LOOSE ? 2 : 1);
+    for (const c of styled() ? [...unplaced].sort((a, b) => rank(a) - rank(b)) : unplaced) {
+      const wide = styled() && rank(c) === 0 && c.querySelectorAll(".tab-row").length > 14;
+      const top = colY.map((y, i) => (wide ? Math.max(y, colY[i + 1] ?? Infinity) : y));
+      const col = top.indexOf(Math.min(...top));
+      canvas.pos[c.dataset.id] = { x: 24 + col * COLW, y: top[col], z: ++zTop, ...(wide ? { w: COLW * 2 - GAP } : {}) };
+      if (wide) { const w = renderCard(wfById(c.dataset.id), 0); c.replaceWith(w); cards[cards.indexOf(c)] = w; apply(w); colY[col] = colY[col + 1] = top[col] + size(w).h + GAP; continue; }
       apply(c);
-      colY[col] += size(c).h + GAP;
+      colY[col] = top[col] + size(c).h + GAP;
     }
     changed = true;
   } else if (unplaced.length) {
@@ -2278,7 +2498,7 @@ function tidyCanvas() {
 function canvasControls() {
   const btn = (icon, title, fn) => el("button", { className: "iconbtn flat", title, "aria-label": title, html: svgIcon(icon, 15), on: { click: fn } });
   const center = () => { const r = $("board").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
-  return el("div", { className: "canvas-controls" }, [
+  return el("div", { className: "canvas-controls dock-pill" }, [
     btn("minus", "Zoom out", () => zoomAt(...center(), 1 / 1.2)),
     el("button", { className: "zoom-label", title: "Reset zoom to 100%", textContent: Math.round(canvas.zoom * 100) + "%",
       on: { click: () => zoomAt(...center(), 1 / canvas.zoom) } }),
@@ -2356,12 +2576,12 @@ function applyBoardZoom() {
   board.style.zoom = on && boardZoom !== 1 ? boardZoom : "";
   let pill = $("zoomPill");
   if (!pill) {
-    pill = el("div", { id: "zoomPill", className: "zoom-pill" }, [
+    pill = el("div", { id: "zoomPill", className: "zoom-pill dock-pill" }, [
       el("button", { className: "iconbtn flat", title: "Zoom out", html: svgIcon("minus", 14), on: { click: () => setBoardZoom(boardZoom / 1.1) } }),
       el("button", { className: "zoom-label", title: "Reset to 100%", on: { click: () => setBoardZoom(1) } }),
       el("button", { className: "iconbtn flat", title: "Zoom in", html: svgIcon("plus", 14), on: { click: () => setBoardZoom(boardZoom * 1.1) } })
     ]);
-    $("boardView").append(pill);
+    $("dock").append(pill);
   }
   pill.querySelector(".zoom-label").textContent = Math.round(boardZoom * 100) + "%";
   pill.classList.toggle("hidden", !on || boardZoom === 1);
@@ -2421,11 +2641,16 @@ function pushNeighbours(rect, others, dir) {
 function applyBoardWidth(w = boardWidth()) {
   const board = $("board");
   if (settings.display !== "board") return;
-  const view = $("boardView");
-  if (!view.clientWidth) return;            // board hidden (Settings view) – done again when it's shown
-  const cs = getComputedStyle(view);
+  if (!$("boardView").clientWidth) return;            // board hidden (Settings view) – done again when it's shown
+  sizeBoard(board, boardAvail(), w);
+}
+function boardAvail() {
+  const view = $("boardView"), cs = getComputedStyle(view);
   // The board is zoomed, so measure the free space in the board's own (unzoomed) pixels.
-  const avail = (view.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) / boardZoom;
+  return (view.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) / boardZoom;
+}
+function sizeBoard(board, avail, w) {
+  if (settings.display !== "board") return;
   const cards = board.querySelectorAll(".card:not(.hidden)").length || 1;
   const n = Math.max(1, Math.min(cards, Math.floor((avail + BOARD_GAP) / (w + BOARD_GAP))));
   board.style.columns = `${n} ${w}px`;
@@ -2517,6 +2742,7 @@ function enableCardResize(card) {
           }
           saveCanvas(true);
         } else { setSetting("boardWidth", boardW); chrome.storage.local.set({ layoutAt: Date.now() }); }
+        if (styled()) pendingRender = true;               // more or fewer columns and rows fit now
         if (pendingRender) { pendingRender = false; renderBoard(); }
       };
       window.addEventListener("pointermove", move);
@@ -2622,105 +2848,192 @@ async function updateUndoBtn() {
 }
 
 // ---------- History & Trash view ----------
-// A Recent changes entry. Entries that list tabs get a small arrow next to the label that shows them.
-const historyOpen = new Set();   // entries shown open (by time), kept while History redraws
-function historyRow(h, i, control) {
-  const tabs = h.tabs || [];
-  const key = String(h.at);
-  const label = el("div", { className: "set-label hist-label" }, [el("span", { textContent: h.label })]);
-  let list = null;
-  if (tabs.length) {
-    const open = historyOpen.has(key);
-    list = el("ul", { className: "hist-tabs" + (open ? "" : " hidden") }, tabs.map(t => el("li", {}, [
-      t.u ? favicon(t.u) : el("span", { className: "fav", html: svgIcon("folder", 11) }),
-      t.u ? el("a", { href: t.u, target: "_blank", rel: "noopener", textContent: t.t, title: t.u }) : el("span", { textContent: t.t }),
-      t.u ? el("span", { className: "hist-host", textContent: hostOf(t.u) }) : null
-    ])));
-    const btn = el("button", { className: "hist-toggle" + (open ? " open" : ""), html: svgIcon("chevron", 13),
-      title: open ? "Hide the tabs" : `Show the ${plural(tabs.length, "tab")}`, "aria-expanded": String(open),
-      on: { click: () => {
-        const nowOpen = list.classList.toggle("hidden") === false;
-        if (nowOpen) historyOpen.add(key); else historyOpen.delete(key);
-        btn.classList.toggle("open", nowOpen);
-        btn.setAttribute("aria-expanded", String(nowOpen));
-        btn.title = nowOpen ? "Hide the tabs" : `Show the ${plural(tabs.length, "tab")}`;
-      } } });
-    label.append(btn);
-  }
-  return el("div", { className: "set-row hist-row" }, [
-    el("div", { className: "set-text" }, [label,
-      el("div", { className: "set-desc", textContent: timeAgo(h.at) + (i === 0 ? " · latest" : "") }), list]),
-    control
-  ]);
+// Left: Changes / Trash / Tab groups. Right: the entry you selected, with its tabs and what you can do with it.
+let histTab = "changes";
+const histSel = {};               // selected entry per tab
+const HIST_ICONS = [[/^(moved|copied|sent)/i, "switch"], [/^deleted/i, "trash"], [/^(removed|close)/i, "close"], [/^(added|created|imported|saved)/i, "plus"],
+  [/^(restored|replace|merge)/i, "undo"], [/^sorted/i, "sort"], [/^(pinned|unpinned)/i, "pin"], [/^(hid|showed)/i, "eye"]];
+const histIcon = label => (HIST_ICONS.find(([re]) => re.test(label)) || [0, "edit"])[1];
+
+function dayName(ts) {
+  const d = new Date(ts), today = new Date(), y = new Date();
+  y.setDate(y.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return "Today";
+  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  return d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
 }
+const histTime = ts => (dayName(ts) === "Today" ? timeAgo(ts) : new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
 
+let historyRenderId = 0;
+let historyData = null;            // what was read from storage, until it changes: it can be several MB
+// The old list and details slide out and the new ones in, towards the tab you clicked.
+function showHistTab(id, order) {
+  if (id === histTab) return;
+  const root = $("history"), dir = order.indexOf(id) > order.indexOf(histTab) ? 32 : -32;
+  const old = [...root.querySelectorAll(".hist-list:not(.leaving), .hist-detail:not(.leaving)")].map(n => [n, n.offsetLeft, n.offsetTop, n.offsetWidth]);
+  histTab = id;
+  const animated = historyData && motionOk(settings);
+  renderHistory();
+  if (!animated) return;
+  for (const n of root.querySelectorAll(".hist-list, .hist-detail"))
+    n.animate([{ opacity: 0, transform: `translateX(${dir}px)` }, { opacity: 1, transform: "none" }], { duration: 280, easing: "cubic-bezier(.3, .8, .25, 1)" });
+  for (const [n, left, top, width] of old) {
+    n.classList.add("leaving");
+    n.setAttribute("aria-hidden", "true");
+    Object.assign(n.style, { left: left + "px", top: top + "px", width: width + "px" });
+    root.append(n);
+    n.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: `translateX(${-dir}px)` }], { duration: 160, easing: "ease-in", fill: "forwards" }).onfinish = () => n.remove();
+  }
+}
 async function renderHistory() {
-  const { history = [], trash = [], groupCopies = [] } = await chrome.storage.local.get(["history", "trash", "groupCopies"]);
+  const myId = ++historyRenderId;
+  if (!historyData) {
+    const read = await chrome.storage.local.get(["history", "trash", "groupCopies"]);
+    if (myId !== historyRenderId) return;
+    historyData = read;
+  }
+  const { history = [], trash = [], groupCopies = [] } = historyData;
   const root = $("history");
-  const section = (title, extra, rows) => el("section", { className: "set-section" }, [
-    el("div", { className: "sec-head" }, [el("h2", { textContent: title }), extra || null]), ...rows]);
-  const btns = (...b) => el("div", { className: "row-btns" }, b);
+  const tabList = tabs => tabs.length ? el("ul", { className: "hist-tabs" }, tabs.map(t => el("li", {}, [
+    t.url ? favicon(t.url, t.favIconUrl) : el("span", { className: "fav", html: svgIcon("folder", 11) }),
+    t.url ? el("a", { href: t.url, target: "_blank", rel: "noopener", textContent: t.title, title: t.url }) : el("span", { textContent: t.title }),
+    t.url ? el("span", { className: "hist-host", textContent: hostOf(t.url) }) : null
+  ]))) : null;
+  const plain = tabs => (tabs || []).map(t => ({ url: t.url, title: t.name || t.title || t.url, favIconUrl: t.favIconUrl }));
+  const button = (label, icon, fn, cls = "") => el("button", { className: "btn " + cls, html: (icon ? svgIcon(icon, 15) : "") + "<span></span>", on: { click: fn } });
+  const btn = (...args) => { const x = button(...args); x.querySelector("span").textContent = args[0]; return x; };
+  const restore = async t => {
+    const res = await send("restoreFromTrash", { id: t.id });
+    toast(res.ok && res.result ? `Restored to “${res.result}”` : "Couldn’t restore", res.ok && res.result ? undoAction : null);
+  };
 
-  const changes = history.length ? history.map((h, i) => historyRow(h, i,
-    el("button", { className: "btn sm" + (i === 0 ? " primary" : ""), html: svgIcon("undo", 14) + (i === 0 ? "Undo" : "Undo to here"),
-      title: i === 0 ? "Undo this change" : `Undo this change and the ${plural(i, "newer one")}`,
-      on: { click: async () => {
-        if (i > 0 && !(await confirmDialog(`Undo ${i + 1} changes?`, `“${h.label}” and the ${plural(i, "change")} after it will be undone.`, "Undo"))) return;
-        const r = await send("undoTo", { index: i });
-        toast(r.ok && r.result ? `Undid: ${r.result}` : "Couldn’t undo");
-      } } })))
-    : [el("div", { className: "set-row muted", textContent: "Nothing to undo yet. Changes you make here or in the popup (moves, removes, deletes, edits) show up here." })];
+  // Every tab: entries [{ key, at, icon, label, color, detail() }], the "clear" action, and the text when it's empty.
+  const views = {
+    changes: {
+      label: "Changes",
+      empty: "Nothing to undo yet. Changes you make here or in the popup show up here",
+      clear: ["Clear changes", async () => {
+        if (await confirmDialog("Clear recent changes?", `The list of ${plural(history.length, "change")} is cleared. Your workflows stay exactly as they are – you just can’t undo those changes any more.`, "Clear", true)) {
+          await send("clearHistory");
+          toast("Recent changes cleared");
+        }
+      }],
+      items: history.map((h, i) => ({ key: String(h.at), at: h.at, icon: histIcon(h.label), label: h.label, detail: () => {
+        const tabs = (h.tabs || []).map(t => ({ url: t.u, title: t.t }));
+        // What this change deleted, if it's still in the trash.
+        const gone = trash.find(t => t.change === h.at);
+        return {
+          sub: [timeAgo(h.at), tabs.length ? plural(tabs.length, "tab") : ""], tabs,
+          actions: [
+            btn(i ? `Undo ${i + 1} changes` : "Undo this change", "undo", async () => {
+              if (i > 0 && !(await confirmDialog(`Undo ${i + 1} changes?`, `“${h.label}” and the ${plural(i, "change")} after it will be undone.`, "Undo"))) return;
+              // Something may have changed since this list was drawn: find the entry again.
+              const now = (await chrome.storage.local.get("history")).history || [];
+              const r = await send("undoTo", { index: now.findIndex(x => x.at === h.at && x.label === h.label) });
+              toast(r.ok && r.result ? `Undid: ${r.result}` : "Couldn’t undo");
+            }, "primary"),
+            gone ? btn("Restore only this", "", () => restore(gone)) : null
+          ],
+          help: (i ? `Undo goes back to just before this change, so the ${i === 1 ? "newer one" : `${i} newer ones`} marked on the left ${i === 1 ? "is" : "are"} undone too.` : "Undo goes back to just before this change.")
+            + (gone ? " Restore only this brings back what was deleted and keeps everything else as it is now." : "")
+        };
+      } }))
+    },
+    groups: {
+      label: "Tab groups",
+      empty: "When you switch away from a workflow, its Chrome tab groups are removed from the browser and a copy of each is kept here",
+      clear: ["Clear tab groups", async () => {
+        if (await confirmDialog("Clear deleted tab groups?", `${groupCopies.length} saved ${groupCopies.length === 1 ? "copy" : "copies"} will be deleted for good. Your workflows keep their groups.`, "Clear", true)) send("deleteGroupCopy", {});
+      }],
+      items: groupCopies.map(c => {
+        const label = c.title || "Unnamed group";
+        return { key: c.id, at: c.at, icon: "layers", label, color: c.color, detail: () => ({
+          sub: [c.workflowName ? `From “${c.workflowName}”` : "", timeAgo(c.at), plural(c.tabs.length, "tab")], tabs: plain(c.tabs),
+          actions: [btn("Open", "external", async () => { const res = await send("openGroupCopy", { id: c.id }); toast(res.ok ? `Opened “${label}”` : "Couldn’t open it"); }, "primary"),
+            btn("Copy links", "copy", async () => {
+              try { await navigator.clipboard.writeText(c.tabs.map(t => t.url).join("\n")); toast(`Copied ${plural(c.tabs.length, "link")}`); } catch (_) { toast("Couldn’t access the clipboard"); }
+            }),
+            btn("Delete", "", () => send("deleteGroupCopy", { id: c.id }), "danger")],
+          help: "Opens as a tab group in your current window. The copy stays here."
+        }) };
+      })
+    },
+    trash: {
+      label: "Trash",
+      empty: "Trash is empty. Deleted workflows and removed tabs are kept here for a while",
+      clear: ["Empty trash", async () => {
+        if (await confirmDialog("Empty the trash?", `${plural(trash.length, "item")} will be deleted for good.`, "Empty trash", true)) send("emptyTrash");
+      }],
+      items: trash.map(t => {
+        const isWf = t.kind === "workflow";
+        const tabs = isWf ? (t.workflow.windows || []).flatMap(w => w.tabs) : t.tabs;
+        const label = isWf ? t.workflow.name : `${plural(tabs.length, "tab")} from “${t.fromName || "a workflow"}”`;
+        return { key: t.id, at: t.at, icon: isWf ? resolveIcon(t.workflow.icon) : "list", label, detail: () => ({
+          sub: [isWf ? "Deleted workflow" : "Removed tabs", timeAgo(t.at), plural(tabs.length, "tab")], tabs: plain(tabs),
+          actions: [btn("Restore", "undo", () => restore(t), "primary"),
+            btn("Delete forever", "", async () => {
+              if (await confirmDialog("Delete forever?", `“${label}” will be gone for good.`, "Delete", true)) send("deleteFromTrash", { id: t.id });
+            }, "danger")],
+          help: isWf ? "The workflow comes back with all its tabs." : `The tabs go back to “${t.fromName || "Unsorted tabs"}”, or to Unsorted tabs if it’s gone.`
+        }) };
+      })
+    }
+  };
 
-  const trashRows = trash.length ? trash.map(t => {
-    const isWf = t.kind === "workflow";
-    const n = isWf ? countTabs(t.workflow) : t.tabs.length;
-    const label = isWf ? t.workflow.name : `${plural(n, "tab")} from “${t.fromName || "a workflow"}”`;
-    const desc = (isWf ? `Deleted workflow · ${plural(n, "tab")}` : t.tabs.slice(0, 3).map(x => x.name || x.title || x.url).join(" · ") + (n > 3 ? " …" : ""))
-      + " · " + timeAgo(t.at);
-    const r = row(label, desc, btns(
-      el("button", { className: "btn sm", html: svgIcon("undo", 14) + "Restore", on: { click: async () => {
-        const res = await send("restoreFromTrash", { id: t.id });
-        toast(res.ok && res.result ? `Restored to “${res.result}”` : "Couldn’t restore", undoAction);
-      } } }),
-      el("button", { className: "iconbtn flat danger", title: "Delete forever", html: svgIcon("trash", 15), on: { click: async () => {
-        if (await confirmDialog("Delete forever?", `“${label}” will be gone for good.`, "Delete", true)) send("deleteFromTrash", { id: t.id });
-      } } })));
-    r.prepend(el("div", { className: "tile sm", html: svgIcon(isWf ? resolveIcon(t.workflow.icon) : "list", 16) }));
-    return r;
-  }) : [el("div", { className: "set-row muted", textContent: "Trash is empty. Deleted workflows and removed tabs stay here for 30 days." })];
+  const view = views[histTab];
+  const selAt = Math.max(0, view.items.findIndex(x => x.key === histSel[histTab]));
+  const pick = (key, focus) => {
+    histSel[histTab] = key;
+    renderHistory().then(() => { if (focus) { const r = root.querySelector(".hist-item.sel"); if (r) r.focus(); } });
+  };
+  const seg = el("div", { className: "seg text hist-seg", role: "tablist" }, Object.entries(views).map(([id, v]) => el("button", { type: "button", role: "tab",
+    "aria-selected": String(id === histTab), className: id === histTab ? "on" : "", on: { click: () => showHistTab(id, Object.keys(views)) } },
+    [v.label, el("span", { className: "seg-count", textContent: v.items.length })])));
+  const list = el("div", { className: "hist-list" });
+  let day = "", box = null;
+  view.items.forEach((x, i) => {
+    if (dayName(x.at) !== day) {
+      day = dayName(x.at);
+      list.append(el("div", { className: "hist-day", textContent: day }), box = el("div", { className: "hist-group" }));
+    }
+    // Changes: everything newer than the selected one is undone together with it.
+    const marked = histTab === "changes" && i <= selAt;
+    box.append(el("button", { type: "button", className: "hist-item" + (i === selAt ? " sel" : "") + (marked ? " marked" : ""), "aria-pressed": String(i === selAt), on: {
+      click: () => pick(x.key, true),
+      keydown: e => {
+        const to = e.key === "ArrowDown" ? view.items[i + 1] : e.key === "ArrowUp" ? view.items[i - 1] : null;
+        if (to) { e.preventDefault(); pick(to.key, true); }
+      } } }, [
+      el("span", { className: "hist-icon", "data-gcolor": x.color || null, html: svgIcon(x.icon, 16) }),
+      el("span", { className: "hist-label", title: x.label, textContent: x.label }),
+      el("span", { className: "hist-time", textContent: histTime(x.at) })
+    ]));
+  });
+  if (!view.items.length) list.append(el("div", { className: "hist-empty", textContent: view.empty }));
 
-  root.replaceChildren(
-    section("Recent changes", history.length ? el("button", { className: "btn sm ghost danger", textContent: "Clear", title: "Forget all recent changes (they can’t be undone afterwards)", on: { click: async () => {
-      if (await confirmDialog("Clear recent changes?", `The list of ${plural(history.length, "change")} is cleared. Your workflows stay exactly as they are – you just can’t undo those changes any more.`, "Clear", true)) {
-        await send("clearHistory");
-        toast("Recent changes cleared");
-      }
-    } } }) : null, changes),
-    section("Deleted tab groups", groupCopies.length ? el("button", { className: "btn sm ghost danger", textContent: "Clear", title: "Delete every saved group copy", on: { click: async () => {
-      if (await confirmDialog("Clear deleted tab groups?", `${groupCopies.length} saved ${groupCopies.length === 1 ? "copy" : "copies"} will be deleted for good. Your workflows keep their groups.`, "Clear", true)) send("deleteGroupCopy", {});
-    } } }) : null, groupCopies.length ? groupCopies.map(c => {
-      const label = c.title || "Unnamed group";
-      const r = row(label, `${plural(c.tabs.length, "tab")}${c.workflowName ? ` · from “${c.workflowName}”` : ""} · ${timeAgo(c.at)} · `
-        + c.tabs.slice(0, 3).map(t => t.title || t.url).join(" · ") + (c.tabs.length > 3 ? " …" : ""),
-        el("div", { className: "row-btns" }, [
-          el("button", { className: "btn sm", html: svgIcon("external", 14) + "Open", title: "Open it as a tab group in your current window",
-            on: { click: async () => { const res = await send("openGroupCopy", { id: c.id }); toast(res.ok ? `Opened “${label}”` : "Couldn’t open it"); } } }),
-          el("button", { className: "iconbtn flat", title: "Copy all links", html: svgIcon("copy", 15),
-            on: { click: async () => { try { await navigator.clipboard.writeText(c.tabs.map(t => t.url).join("\n")); toast(`Copied ${plural(c.tabs.length, "link")}`); } catch (_) { toast("Couldn’t access the clipboard"); } } } }),
-          el("button", { className: "iconbtn flat danger", title: "Delete this copy", html: svgIcon("trash", 15),
-            on: { click: () => send("deleteGroupCopy", { id: c.id }) } })
-        ]));
-      r.prepend(el("span", { className: "tile sm group-tile", "data-gcolor": c.color, html: svgIcon("layers", 15) }));
-      return r;
-    }) : [el("div", { className: "set-row muted", textContent: "When you switch away from a workflow, its Chrome tab groups are removed from the browser and a copy of each is kept here (the newest copy of each group)." })]),
-    section("Trash", trash.length ? el("button", { className: "btn sm ghost danger", textContent: "Empty trash", on: { click: async () => {
-      if (await confirmDialog("Empty the trash?", `${plural(trash.length, "item")} will be deleted for good.`, "Empty trash", true)) send("emptyTrash");
-    } } }) : null, trashRows)
-  );
+  let panel = null;
+  if (view.items.length) {
+    const x = view.items[selAt], d = x.detail();
+    panel = el("aside", { className: "side-panel hist-detail", "aria-label": "Details" }, [
+      el("h2", { textContent: x.label }),
+      el("div", { className: "hist-sub", textContent: d.sub.filter(Boolean).join(", ") }),
+      tabList(d.tabs),
+      el("div", { className: "side-foot" }, d.actions.filter(Boolean)),
+      el("p", { className: "hist-help", textContent: d.help })
+    ]);
+  }
+  const scroll = root.querySelector(".hist-tabs") && root.dataset.key === `${histTab}:${selAt}` ? root.querySelector(".hist-tabs").scrollTop : 0;
+  root.dataset.key = `${histTab}:${selAt}`;
+  root.replaceChildren(el("div", { className: "hist-main" }, [
+    el("div", { className: "hist-head" }, [el("h1", { textContent: "History" }), seg,
+      view.items.length ? el("button", { type: "button", className: "link-btn", textContent: view.clear[0], on: { click: view.clear[1] } }) : null]),
+    list
+  ]), panel || "");
+  moveSlider(seg, "histSeg");          // redrawn: its highlight slides from the tab you were on
+  if (scroll) root.querySelector(".hist-tabs").scrollTop = scroll;
 }
 
 // ---------- notes, colours and tags ----------
-const WF_COLORS = ["", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "grey"];
 let tagFilter = "";
 const allTags = () => [...new Set(sortedWorkflows().flatMap(w => w.tags || []))].sort();
 
@@ -2787,7 +3100,7 @@ function detailsDialog(wf) {
     const label = (txt, ctl) => el("label", { className: "field-col" }, [el("span", { textContent: txt }), ctl]);
     m.innerHTML = "";
     m.append(el("div", { className: "dialog", role: "dialog", "aria-modal": "true" }, [
-      el("h2", { textContent: `Note, colour & tags` }),
+      dialogTitle("Note, colour & tags", "tag", wf),
       el("p", { textContent: wf.name }),
       label("Note", note),
       el("div", { className: "field-col" }, [el("span", { textContent: "Colour" }), sw]),
@@ -2887,7 +3200,7 @@ function dividerDialog({ title, text = "", color = "grey", kind = "tab", chooseK
     const label = (txt, ctl) => el("label", { className: "field-col" }, [el("span", { textContent: txt }), ctl]);
     m.innerHTML = "";
     m.append(el("div", { className: "dialog", role: "dialog", "aria-modal": "true" }, [
-      el("h2", { textContent: title }),
+      dialogTitle(title, "divider"),
       preview,
       chooseKind ? el("div", { className: "field-col" }, [el("span", { textContent: "Type" }), kindBox]) : null,
       label("Text", textIn),
@@ -2930,7 +3243,7 @@ async function copiesDialog(wf) {
   }) : [el("div", { className: "set-desc", textContent: "No copies yet. A copy is kept the next time this workflow’s tabs change." })];
   m.innerHTML = "";
   m.append(el("div", { className: "dialog", role: "dialog", "aria-modal": "true" }, [
-    el("h2", { textContent: "Backup copies" }),
+    dialogTitle("Backup copies", "history", wf),
     el("p", { textContent: `The last 3 earlier versions of “${wf.name}”, kept in this browser. A new copy is taken when its tabs change (at most every 30 minutes – right away when many tabs disappear at once).` }),
     el("div", { className: "backup-list" }, items),
     el("div", { className: "buttons" }, [el("button", { className: "btn primary", textContent: "Close", on: { click: done } })])
@@ -2972,17 +3285,19 @@ async function backupSection(section) {
   } } }, [["off", "Off"], ["local", "Keep in Tab Workflows"], ["file", "Also save a file to Downloads"]]
     .map(([v, l]) => el("option", { value: v, textContent: l, selected: settings.backupMode === v })));
 
+  const foreign = b => manyProfiles() && (b.profileId || "default") !== profiles.active && profiles.list.some(p => p.id === (b.profileId || "default"));
+  const owner = b => ((profiles && profiles.list.find(p => p.id === (b.profileId || "default"))) || { name: b.profileName || "" }).name;
   const list = el("div", { className: "backup-list" }, backups.length ? backups.map(b => el("div", { className: "backup-item" }, [
     el("span", { className: "tile sm", html: svgIcon(b.auto ? "calendar" : "save", 15) }),
     el("div", { className: "set-text" }, [
       el("div", { className: "set-label", textContent: fmtDate(b.at) }),
-      el("div", { className: "set-desc", textContent: `${plural(b.count || 0, "workflow")} · ${(b.size / 1024).toFixed(1)} KB · ${b.auto ? "automatic" : "manual"}` })
+      el("div", { className: "set-desc", textContent: `${plural(b.count || 0, "workflow")} · ${(b.size / 1024).toFixed(1)} KB · ${b.auto ? "automatic" : "manual"}` + ((manyProfiles() || b.profileId) && owner(b) && (manyProfiles() || owner(b) !== activeProfile().name) ? ` · ${owner(b)}` : "") })
     ]),
     el("div", { className: "row-btns" }, [
-      el("button", { className: "btn sm", html: svgIcon("undo", 14) + "Restore", on: { click: async () => {
+      el("button", { className: "btn sm", html: svgIcon("undo", 14) + "Restore", disabled: foreign(b), title: foreign(b) ? `Switch to “${owner(b)}” to restore this` : "", on: { click: async () => {
         if (!(await confirmDialog("Restore this backup?", `Your workflows will be replaced by the ones from ${fmtDate(b.at)}. You can undo this.`, "Restore"))) return;
         const r = await send("restoreBackup", { id: b.id });
-        toast(r.ok ? `Restored ${plural(r.result, "workflow")}` : "Couldn’t restore", undoAction);
+        toast(r.ok ? `Restored ${plural(r.result, "workflow")}` : "Couldn’t restore" + (r.error ? ": " + r.error : ""), r.ok ? undoAction : null);
       } } }),
       el("button", { className: "iconbtn flat", title: "Download this backup", html: svgIcon("download", 15),
         on: { click: () => download(`tab-workflows-backup-${new Date(b.at).toISOString().slice(0, 10)}.json`, b.data) } }),
@@ -3028,7 +3343,7 @@ async function backupSection(section) {
     } } })),
     list
   ];
-  return section("Backups", rows);
+  return section(null, rows);
 }
 
 // ---- restore a backup file from your computer ----
@@ -3078,7 +3393,7 @@ function passphrasePrompt(name) {
     input.addEventListener("keydown", e => { if (e.key === "Enter") done(input.value); });
     m.innerHTML = "";
     m.append(el("div", { className: "dialog", role: "dialog", "aria-modal": "true" }, [
-      el("h2", { textContent: "Passphrase needed" }),
+      dialogTitle("Passphrase needed", "lock"),
       el("p", { textContent: `“${name}” is encrypted with a sync passphrase other than the one saved here. Type the passphrase it was made with.` }),
       input,
       el("div", { className: "buttons" }, [el("button", { className: "btn ghost", textContent: "Cancel", on: { click: () => done("") } }), ok])
@@ -3092,6 +3407,7 @@ function passphrasePrompt(name) {
 
 // Backups on the sync storage: the shared folder is read here (folders need a page), the rest by the background.
 async function remoteBackups() {
+  if (syncWaits()) throw new Error(syncWaits());
   if (settings.syncMethod === "folder") {
     const { handle } = await folderBackupHandle(true);
     return (await folderBackupStore(handle).list()).sort((a, b) => b.at - a.at);
@@ -3184,13 +3500,15 @@ async function folderBackupNow() {
 function managerPalette() {
   const layout = (v, label) => ({ icon: v === "canvas" ? "canvas" : v, title: `Layout: ${label}`, keywords: "view display " + v, run: () => setSetting("display", v) });
   openPalette({
+    style: settings.paletteStyle,
     openWorkflow: wf => openWorkflow(wf),
     actions: [
       { icon: "plus", title: "New workflow", keywords: "create add", run: () => newWorkflow() },
       { icon: "plus", title: "New tab…", keywords: "add link url", run: () => newTabDialog(LOOSE) },
-      { icon: "undo", title: "Undo last change", keywords: "revert back ctrl z", run: () => doUndo() },
+      { icon: "undo", title: "Undo last change", key: hotkeyLabel(hotkeys().undo), keywords: "revert back ctrl z", run: () => doUndo() },
       { icon: "search", title: "Search the board", keywords: "find filter", run: () => { setView("board"); $("search").focus(); } },
       layout("board", "Board"), layout("list", "List"), layout("canvas", "Canvas"),
+      ...(settings.profilesEnabled && manyProfiles() ? profiles.list.filter(p => p.id !== profiles.active).map(p => ({ icon: p.icon || "user", title: `Switch to profile: ${p.name}`, keywords: "profile switch", run: () => switchToProfile(p) })) : []),
       { icon: "history", title: "History & trash", keywords: "deleted restore undo", run: () => setView("history") },
       { icon: "sliders", title: "Settings", keywords: "preferences options", run: () => setView("settings") },
       { icon: "cloud", title: "Sync settings", keywords: "sync brave helium browsers gist webdav folder server", run: () => openSettingsPage("sync") },
@@ -3216,6 +3534,7 @@ function setView(v) {
   document.querySelectorAll(".views button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
   moveSlider(document.querySelector(".views"));
   moveSlider($("displaySeg"));            // hidden outside Workflows: placed again when it shows
+  if (v === "board" && boardStale) renderBoard();
   if (location.hash !== "#" + v) { try { history.replaceState(null, "", "#" + v); } catch (_) {} }
   if (v === "settings") renderSettings();
   else if (typeof applyBoardWidth === "function") applyBoardWidth();
@@ -3252,7 +3571,7 @@ function renderDisplaySeg() {
   const seg = $("displaySeg");
   seg.querySelectorAll(":scope > button").forEach(b => b.remove());
   for (const [v, icon, label] of [["board", "board", "Board"], ["list", "list", "List"], ["canvas", "canvas", "Canvas"]]) {
-    seg.append(el("button", { type: "button", title: label, className: settings.display === v ? "on" : "", html: svgIcon(icon, 14),
+    seg.append(el("button", { type: "button", title: label, className: settings.display === v ? "on" : "", html: svgIcon(icon, 15) + `<span>${label}</span>`,
       on: { click: () => setSetting("display", v) } }));
   }
   moveSlider(seg);
@@ -3263,6 +3582,7 @@ function renderDisplaySeg() {
 // ---------- data ----------
 async function load() {
   const data = await chrome.storage.local.get(["workflows", "activeWorkflowId", "looseTabs", "openWindows", "pinnedTabs", "collapsed"]);
+  await loadProfiles();
   if (data.collapsed) {
     collapsed.clear();
     data.collapsed.forEach(id => collapsed.add(id));
@@ -3273,6 +3593,19 @@ async function load() {
             pinnedTabs: (data.pinnedTabs && data.pinnedTabs.tabs) || [] };
   refreshTagFilter();
   renderBoard();
+  if (!canvasLoaded && settings.display !== "canvas") loadCanvas();   // ready before you switch to Canvas, so that can be animated
+}
+
+// The profile in use changed (here, or in another Session Manager): everything on this page is another set now.
+function profilesChanged({ oldValue, newValue }) {
+  if (((oldValue || {}).active || "default") === ((newValue || {}).active || "default")) { loadProfiles(); return; }
+  clearTimeout(canvasSaveTimer); canvasSaveTimer = null;
+  canvasLoaded = false;
+  layoutChanged = false;
+  selection.clear();
+  shownInFull.clear();
+  tagFilter = "";
+  load();
 }
 
 let settingsPointerDown = false, settingsRenderPending = false;
@@ -3291,9 +3624,19 @@ document.addEventListener("pointercancel", settingsPointerUp, true);
 chrome.storage.onChanged.addListener((ch, area) => {
   if (area !== "local") return;
   if (ch.workflows || ch.activeWorkflowId || ch.looseTabs || ch.openWindows || ch.pinnedTabs) load();
+  if (ch.profiles) profilesChanged(ch.profiles);
+  // Moved in another Session Manager tab: use those places from now on, so this tab doesn't save its old ones.
+  // A save that's waiting here is dropped too, unless it's for something you moved yourself.
+  else if (ch.canvas && ch.canvas.newValue && ch.canvas.newValue.by !== PAGE_ID && canvasLoaded && !movingCard && !(canvasSaveTimer && layoutChanged)) {
+    clearTimeout(canvasSaveTimer); canvasSaveTimer = null;
+    canvas.classicPos = { ...canvas.classicPos, ...ch.canvas.newValue.pos };
+    canvas.styles = { ...canvas.styles, ...ch.canvas.newValue.styles };
+    useStylePositions();
+  }
   // A layout arrived from another browser.
   if (ch.layoutRemote) { clearTimeout(canvasSaveTimer); canvasLoaded = false; load(); }
   if (ch.history) updateUndoBtn();
+  if (ch.history || ch.trash || ch.groupCopies) { historyData = null; historyRenderId++; }     // read again, and drop a read that's under way
   if ((ch.history || ch.trash || ch.groupCopies) && !$("historyView").classList.contains("hidden")) renderHistory();
   const typingInSettings = $("settings").contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName);
   if (ch.remoteBackupDue && ch.remoteBackupDue.newValue) folderBackupNow().catch(() => {});
@@ -3314,25 +3657,65 @@ chrome.storage.onChanged.addListener((ch, area) => {
 });
 
 let folderSyncStarted = false;
+// Board, List and Canvas: every workflow you can see glides to its new place (called by publishSettings in theme.js).
+// Only transform and opacity of the real cards change, so the graphics card does it without new layouts or pictures.
+let viewMoves = [];
+moveCards = change => {
+  const board = $("board"), seen = r => r.width && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+  const places = () => [...board.querySelectorAll(".card")].map(c => [c, c.getBoundingClientRect()]);
+  const from = new Map(places().filter(([, r]) => seen(r)).map(([c, r]) => [c.dataset.id, r]));   // also halfway through a move
+  viewMoves.forEach(a => a.cancel());
+  viewMoves = [];
+  change();
+  const root = document.documentElement;
+  for (const [c, r] of places()) {
+    const old = from.get(c.dataset.id);
+    if (!old && !seen(r)) continue;
+    const z = r.width / c.offsetWidth || 1;            // the canvas and the board can be zoomed
+    viewMoves.push(c.animate([
+      { opacity: old ? .35 : 0, transform: old ? `translate(${(old.left - r.left) / z}px, ${(old.top - r.top) / z}px)` : "none" },
+      { opacity: 1, transform: "none" }
+    ], { duration: 340, easing: "cubic-bezier(.3, .8, .25, 1)" }));
+  }
+  if (!viewMoves.length) return;
+  root.dataset.vt = "layout";                          // no scrollbar for cards that start further out
+  const mine = viewMoves;
+  Promise.allSettled(mine.map(a => a.finished)).then(() => { if (mine === viewMoves) { viewMoves = []; if (root.dataset.vt === "layout") delete root.dataset.vt; } });
+};
+
+let settingsApplied = false;
 onSettings(s => {
+  // Light/dark is all CSS: nothing to draw again, only the choice on the Settings page to mark.
+  if (settingsApplied && Object.keys(s).every(k => k === "theme" || JSON.stringify(s[k]) === JSON.stringify(settings[k]))) {
+    settings = s;
+    document.querySelectorAll("#settings [data-key=theme] button").forEach(b => b.classList.toggle("on", b.dataset.value === s.theme));
+    return;
+  }
+  settingsApplied = true;
   if (s.syncMethod === "folder" && !folderSyncStarted) { folderSyncStarted = true; setTimeout(() => folderSyncNow(), 1500); }
   const autosaveChanged = s.autosaveEnabled !== settings.autosaveEnabled
-    || s.display !== settings.display || s.switchMode !== settings.switchMode
+    || s.display !== settings.display || s.layoutStyle !== settings.layoutStyle || s.switchMode !== settings.switchMode
     || s.keepPinnedTabs !== settings.keepPinnedTabs || String(s.pinnedNoCopy) !== String(settings.pinnedNoCopy);
+  const styleChanged = s.layoutStyle !== settings.layoutStyle;
+  const samePreview = !autosaveChanged && ["background", "density", "boardWidth", "profilesEnabled"].every(k => s[k] === settings[k]);
+  // The old cards go first, or they'd be laid out once more in the new view before they're replaced.
+  if ((styleChanged || s.display !== settings.display) && !dragging && !movingCard) $("board").replaceChildren();
   settings = s;
+  if (styleChanged && canvasLoaded) useStylePositions();
   renderDisplaySeg();
   paintPaletteBtn();
+  if (profiles) loadProfiles();          // the switcher shows or hides
   if (!movingCard) {
     if (typeof s.boardZoom === "number" && s.boardZoom !== boardZoom && !boardZoomSave) boardZoom = clampZoom(s.boardZoom);
     applyBoardZoom();
     applyBoardWidth();
   }
-  if (!$("settingsView").classList.contains("hidden")) renderSettings();
-  if (autosaveChanged) renderBoard(); else renderSub();
+  if (!$("settingsView").classList.contains("hidden")) renderSettings(samePreview);
+  if (autosaveChanged) renderBoard(); else if (!samePreview) renderPreview();
 });
 
 // ---------- static UI ----------
-$("logo").innerHTML = svgIcon("layers", 18);
+$("logo").innerHTML = svgIcon("layers", 16);
 $("searchIcon").innerHTML = svgIcon("search", 15);
 $("addBtn").innerHTML = svgIcon("plus", 16) + "New workflow";
 $("themeSlot").append(themeToggle());
@@ -3341,18 +3724,19 @@ $("emptyBoard").append(
   el("div", { textContent: "Create one here, or save your current tabs from the toolbar popup." })
 );
 
+$("profileBtn").addEventListener("click", e => profileMenu(e.currentTarget));
 $("addBtn").addEventListener("click", newWorkflow);
 $("undoBtn").innerHTML = svgIcon("undo", 16);
 $("undoBtn").addEventListener("click", doUndo);
 function paintPaletteBtn() {
-  $("paletteBtn").innerHTML = svgIcon("command", 15);
-  $("paletteBtn").append(el("kbd", { textContent: hotkeyLabel(hotkeys().palette) }));
+  $("paletteBtn").replaceChildren(el("span", { textContent: "Commands" }), el("kbd", { textContent: hotkeyLabel(hotkeys().palette) }));
+  $("searchKey").textContent = hotkeyLabel(hotkeys().search);
   $("paletteBtn").title = `Command palette (${hotkeyLabel(hotkeys().palette)})`;
 }
 paintPaletteBtn();
 $("paletteBtn").addEventListener("click", () => managerPalette());
 $("tagFilter").addEventListener("change", e => { tagFilter = e.target.value; refreshTagFilter(); renderBoard(); });
-$("newTabBtn").innerHTML = svgIcon("plus", 17);
+$("newTabBtn").innerHTML = svgIcon("plus", 16) + "Tab";
 $("newTabBtn").title = "New tab";
 $("newTabBtn").setAttribute("aria-label", "New tab");
 $("newTabBtn").addEventListener("click", () => newTabDialog(LOOSE));
@@ -3457,6 +3841,7 @@ function showWelcome() {
 }
 
 // Render the changelog sections newer than `mine` (as text – never as HTML).
+const CL_ICONS = { Added: "plus", Changed: "edit", Removed: "trash", Fixed: "check" };
 function changelogNodes(text, mine) {
   const out = [];
   let on = false, list = null;
@@ -3471,7 +3856,12 @@ function changelogNodes(text, mine) {
     }
     if (!on || !line || /^#\s/.test(line)) continue;
     const h = line.match(/^###\s+(.*)/);
-    if (h) { out.push(el("div", { className: "cl-kind", textContent: h[1] })); list = null; continue; }
+    if (h) {
+      out.push(el("div", { className: "cl-kind", html: svgIcon(CL_ICONS[h[1]] || "list", 15) + "<span></span>" }));
+      out[out.length - 1].lastChild.textContent = h[1];
+      list = null;
+      continue;
+    }
     const b = line.match(/^[*-]\s+(.*)/);
     if (b) {
       if (!list) { list = el("ul", { className: "cl-list" }); out.push(list); }
@@ -3559,6 +3949,35 @@ async function showUpdateScreen(n) {
   $("modal")._cancel = later;
 }
 
+// Before anything else, after installing and after every update: what's new (whats-new.md, one section per version).
+// Compared with the version you last read about, as Chrome doesn't always tell an extension that it was updated.
+async function maybeShowWhatsNew() {
+  const { newsRead } = await chrome.storage.local.get("newsRead");
+  if (newsRead === chrome.runtime.getManifest().version || !$("modal").classList.contains("hidden")) return false;
+  return showWhatsNew(newsRead || "");
+}
+// `since`: a version, "0" for every version in the file, or "" for only the newest one.
+async function showWhatsNew(since) {
+  const text = await fetch(chrome.runtime.getURL("whats-new.md")).then(r => r.text()).catch(() => "");
+  const notes = since ? changelogNodes(text, since) : changelogNodes(text.split(/^## /m).slice(0, 2).join("## "), "0");
+  const read = () => chrome.storage.local.set({ newsRead: chrome.runtime.getManifest().version });
+  const done = async () => { closeModal(); await read(); if (since !== "0") firstScreen(); };
+  if (!notes.length) { await read(); return false; }
+  const version = chrome.runtime.getManifest().version;
+  sheetDialog([
+    el("div", { className: "screen-hero" }, [el("div", { className: "logo big", html: svgIcon("layers", 26) }),
+      el("div", {}, [el("h2", { textContent: "What’s new in Tab Workflows" }),
+        el("p", { textContent: !since || since === "0" ? `You have version ${version}.` : `Updated from ${since} to ${version}.` })])]),
+    el("div", { className: "changelog", tabIndex: 0 }, notes),
+    el("div", { className: "buttons" }, [
+      el("a", { className: "news-link", href: CHANGELOG_PAGE, target: "_blank", rel: "noopener", textContent: "Full changelog on GitHub" }),
+      el("button", { className: "btn primary", textContent: "Got it", on: { click: done } })])
+  ]);
+  $("modal").onmousedown = e => { if (e.target === $("modal")) done(); };
+  $("modal")._cancel = done;
+  return true;
+}
+
 let updateShownFor = null;
 async function maybeShowUpdate() {
   const { updateNotice: n } = await chrome.storage.local.get("updateNotice");
@@ -3567,11 +3986,13 @@ async function maybeShowUpdate() {
   showUpdateScreen(n);
 }
 
-(async () => {
+// One at a time: what's new, the introduction, then a newer version you could get.
+async function firstScreen() {
+  if (await maybeShowWhatsNew()) return;
   const { showWelcome: welcome } = await chrome.storage.local.get("showWelcome");
-  if (welcome) showWelcome();
-  else maybeShowUpdate();
-})();
+  if (welcome) showWelcome(); else maybeShowUpdate();
+}
+firstScreen();
 
 // ---------- Session Manager shortcuts (changeable in Settings → About) ----------
 const HOTKEY_ACTIONS = [["palette", "Command palette"], ["undo", "Undo"], ["search", "Search the board"]];

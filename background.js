@@ -7,6 +7,7 @@
 //   openWindows      : { [windowId]: workflowId }  <- which browser window belongs to which workflow
 //   looseTabs        : [Tab]  <- "Unsorted tabs" in the manager
 //   settings         : see settings.js
+//   profiles, windowProfiles, "profile:<id>" : see profiles.js
 //
 // Tab = { url, title, pinned, favIconUrl, name? }
 //
@@ -15,7 +16,7 @@
 // "new window" mode several workflows can be open (and autosaving) at the same time.
 // An open workflow is "live" when its autosave is on: manager edits then change the real tabs too.
 
-importScripts("settings.js", "sync-core.js", "webdav.js", "bg-extras.js", "context-menu.js");
+importScripts("settings.js", "sync-core.js", "webdav.js", "bg-extras.js", "profiles.js", "context-menu.js");
 
 const EXT_PREFIX = chrome.runtime.getURL("");
 const MANAGER_URL = chrome.runtime.getURL("manager.html");
@@ -76,11 +77,10 @@ const ownerOf = (windowId, map, activeId) => map[windowId] || activeId || null;
 // Normal windows (stable order by id) with the tabs we keep: no extension pages, optionally no New Tabs.
 async function readWindows() {
   const s = await getSettings();
-  const wins = await chrome.windows.getAll({ populate: true, windowTypes: ["normal"] });
+  const wins = await ownWindows({ populate: true });
   wins.sort((a, b) => a.id - b.id);
   const out = [];
   for (const w of wins) {
-    if (w.incognito) continue;
     const tabs = (w.tabs || []).slice().sort((a, b) => a.index - b.index)
       .map(t => ({ ...t, url: t.url || t.pendingUrl || "" }))
       .filter(t => t.url && (!t.url.startsWith(EXT_PREFIX) || isDividerUrl(t.url)) && !(s.skipNewTabs && NEWTAB_RE.test(t.url)));
@@ -203,6 +203,7 @@ async function saveNow({ stamp = false } = {}) {
   if (switching) return;
   const s = await getSettings();
   if (!s.autosaveEnabled) return;
+  await refreshWindowProfiles();
   const wins = await readWindows();
   if (!wins.length) return; // browser closing: don't wipe the save with an empty session
   const { workflows = {}, activeWorkflowId = null } = await chrome.storage.local.get(["workflows", "activeWorkflowId"]);
@@ -311,7 +312,7 @@ async function restoreSharedPins() {
   const { pinnedTabs } = await chrome.storage.local.get("pinnedTabs");
   const tabs = (pinnedTabs && pinnedTabs.tabs) || [];
   if (!tabs.length) return;
-  const wins = (await chrome.windows.getAll({ windowTypes: ["normal"] })).filter(w => !w.incognito);
+  const wins = await ownWindows();
   const main = wins.find(w => w.focused) || wins[0];
   if (main) await addPinnedTabs(main.id, tabs);
 }
@@ -470,7 +471,7 @@ async function reconcileWindows() {
 
 chrome.runtime.onInstalled.addListener(details => enqueue(async () => {
   ensureAlarms();
-  // First install: show the welcome sheet in the Session Manager.
+  // First install: the Session Manager shows what's in this version, then the welcome sheet.
   if (details && details.reason === "install") {
     await chrome.storage.local.set({ showWelcome: true });
     openManager({}).catch(() => {});
@@ -483,12 +484,16 @@ chrome.runtime.onInstalled.addListener(details => enqueue(async () => {
   }
   await saveNow();
 }));
-chrome.runtime.onStartup.addListener(() => { pinsSettled = false; });
+// Autosave waits until the restored windows are matched to their profile and workflow again.
+chrome.runtime.onStartup.addListener(() => { pinsSettled = false; pauseAutosave(); });
 chrome.runtime.onStartup.addListener(() => enqueue(async () => {
   ensureAlarms();
-  await waitForRestoredTabs();
-  pinsSettled = true;
-  await reconcileWindows();
+  try {
+    await waitForRestoredTabs();
+    pinsSettled = true;
+    await reconcileWindowProfiles();
+    await reconcileWindows();
+  } finally { resumeAutosave(); }
   const s = await getSettings();
   if (AUTO_SYNC_METHODS.includes(s.syncMethod) && s.syncApplyOnStartup) {
     // Pick up what other browsers changed while this one was closed and apply it to the open tabs.
@@ -670,8 +675,9 @@ async function openSavedWindow(sw, opts, lazy = false) {
 // first: History → "Deleted tab groups" can reopen it.
 const GROUP_COPIES_MAX = 100;
 
+let groupCopiesPaused = false;
 async function saveGroupCopies(tabs) {
-  if (!HAS_GROUPS) return;
+  if (!HAS_GROUPS || groupCopiesPaused) return;
   const byGroup = new Map();
   tabs.forEach(t => {
     if (typeof t.groupId !== "number" || t.groupId < 0) return;
@@ -722,7 +728,7 @@ async function openGroupCopy({ id }) {
   const { groupCopies = [] } = await chrome.storage.local.get("groupCopies");
   const c = groupCopies.find(x => x.id === id);
   if (!c || !c.tabs.length) throw new Error("Group copy not found");
-  const wins = (await chrome.windows.getAll({ windowTypes: ["normal"] })).filter(w => !w.incognito);
+  const wins = await ownWindows();
   const win = wins.find(w => w.focused) || wins[0];
   const sw = { activeIndex: 0, groups: { g: { title: c.title, color: c.color, collapsed: false } },
                tabs: c.tabs.map(t => ({ ...t, pinned: false, group: "g" })) };
@@ -777,8 +783,7 @@ async function replaceAllTabs(savedWindows, keepPinned = keepPins()) {
   savedWindows = (savedWindows || []).filter(w => w.tabs && w.tabs.length);
   if (!savedWindows.length) savedWindows = EMPTY_WINDOWS();
   const s = await getSettings();
-  const existing = await chrome.windows.getAll({ populate: true, windowTypes: ["normal"] });
-  const oldWindows = existing.filter(w => !w.incognito);
+  const oldWindows = await ownWindows({ populate: true });
   let mainWin = oldWindows.find(w => w.focused) || oldWindows[0];
   const others = oldWindows.filter(w => w !== mainWin);
   const managerElsewhere = others.some(w => (w.tabs || []).some(t => (t.url || "").startsWith(MANAGER_URL)));
@@ -842,9 +847,9 @@ async function openInNewWindows(id, savedWindows) {
 async function claimUnownedWindows(activeId) {
   if (!activeId) return;
   const map = await getOpenWindows();
-  const wins = await chrome.windows.getAll({ windowTypes: ["normal"] });
+  const wins = await ownWindows();
   let changed = false;
-  for (const w of wins) if (!w.incognito && !map[w.id]) { map[w.id] = activeId; changed = true; }
+  for (const w of wins) if (!map[w.id]) { map[w.id] = activeId; changed = true; }
   if (changed) await chrome.storage.local.set({ openWindows: map });
 }
 
@@ -852,8 +857,8 @@ async function claimUnownedWindows(activeId) {
 async function windowsOf(id) {
   const map = await getOpenWindows();
   const { activeWorkflowId } = await chrome.storage.local.get("activeWorkflowId");
-  const wins = await chrome.windows.getAll({ windowTypes: ["normal"] });
-  return wins.filter(w => !w.incognito && ownerOf(w.id, map, activeWorkflowId) === id).map(w => w.id);
+  const wins = await ownWindows();
+  return wins.filter(w => ownerOf(w.id, map, activeWorkflowId) === id).map(w => w.id);
 }
 
 // Autosave is paused for the whole switch: from the first tab closing until every new tab has its
@@ -1053,7 +1058,7 @@ async function openWorkflow({ id, pinned }) {
     await replaceAllTabs(target.windows, plan.keep);
     if (plan.restore) await restoreSharedPins();
     if (extraPins.length) {
-      const wins = (await chrome.windows.getAll({ windowTypes: ["normal"] })).filter(w => !w.incognito);
+      const wins = await ownWindows();
       const main = wins.find(w => w.focused) || wins[0];
       if (main) await addPinnedTabs(main.id, extraPins);
     }
@@ -1309,7 +1314,7 @@ async function focusTab({ id, win, idx }) {
 
 // ---------- pinning from the Session Manager ----------
 const focusedNormalWindow = async () => {
-  const wins = (await chrome.windows.getAll({ windowTypes: ["normal"] })).filter(w => !w.incognito);
+  const wins = await ownWindows();
   return wins.find(w => w.focused) || wins[0] || null;
 };
 
@@ -1512,6 +1517,7 @@ const handlers = {
   saveAsWorkflow, saveIntoWorkflow, editWorkflow, reorderWorkflow, setAutosave, deleteWorkflow,
   openWorkflow, createWorkflow, createEmptyWorkflow,
   moveTab, moveTabs, removeTab, removeTabs, addTab, editTab, focusTab, setTabPinned, setNoPins, focusPinned, unpinShared, closeShared, sortWorkflow, dedupeWorkflow, clearWorkflow,
+  createProfile, editProfile, deleteProfile, switchProfile,
   importWorkflows, clearAllData, openManager, saveCurrent,
   addDivider, editDivider, removeLabel, insertDividerTab, restoreWorkflowCopy, managerAction,
   undo, undoTo, clearHistory, restoreFromTrash, deleteFromTrash, emptyTrash, openGroupCopy, deleteGroupCopy,
@@ -1529,8 +1535,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!fn) return false;
   enqueue(async () => {
     // Remember how things were, so this change can be undone.
-    if (UNDOABLE.has(msg.type)) await pushHistory(await undoLabel(msg.type, msg.payload || {}));
-    return fn(msg.payload || {});
+    if (UNDOABLE.has(msg.type)) changeAt = await pushHistory(await undoLabel(msg.type, msg.payload || {}));
+    try { return await fn(msg.payload || {}); } finally { changeAt = 0; }
   })
     .then(result => sendResponse({ ok: true, result }))
     .catch(err => sendResponse({ ok: false, error: String((err && err.message) || err) }));

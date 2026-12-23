@@ -6,7 +6,7 @@
 
 **Save your tabs as named workflows and switch between them in one click — with session autosave, tab groups, a drag-and-drop Session Manager, undo, backups and Chrome sync. Free, no account, no tracking.**
 
-![Version](https://img.shields.io/badge/version-1.0.0-3b6cf6)
+![Version](https://img.shields.io/badge/version-1.0.8-3b6cf6)
 ![Manifest V3](https://img.shields.io/badge/Manifest-V3-34a853)
 ![Chrome](https://img.shields.io/badge/Chrome-extension-4285F4?logo=googlechrome&logoColor=white)
 ![Edge](https://img.shields.io/badge/Edge-compatible-0078D7?logo=microsoftedge&logoColor=white)
@@ -37,6 +37,7 @@ The **Session Manager** shows every workflow on a board, a list or an endless ca
 | **Pinned tabs & multiple windows** | Pinned tabs stay pinned; extra windows in a workflow open as their own windows. |
 
 ### 🗂️ Session Manager
+- **Profiles** for separate sets of workflows (Personal, Work, …), each with its own tabs, canvas and history. Off by default, turn them on in Settings → Profiles.
 - Three layouts: **Board** (resizable columns), **List** and **Canvas** — an endless canvas with zoom, where workflows you drag or resize onto others push them out of the way.
 - **Drag & drop** tabs between workflows or to reorder them (hold **Ctrl** to copy).
 - **Multi-select** tabs to copy, move or remove them in bulk.
@@ -58,7 +59,7 @@ The **Session Manager** shows every workflow on a board, a list or an endless ca
 - **Import / export** workflows as JSON, or import a plain list of links.
 
 ### 🎨 Make it yours
-Light, dark or system theme · 6 accent colours · backgrounds (dots, grid, graph paper, gradient, aurora…) · 4 tab display styles (Compact, Comfortable, Detailed, Icons).
+Light, dark or system theme · 6 accent colours · backgrounds (dots, grid, graph paper, gradient, aurora…) · 3 layout styles (Classic, Folders, Sites) · 4 tab display styles (Compact, Comfortable, Detailed, Icons).
 
 ## 📸 Screenshots
 
@@ -112,14 +113,19 @@ Install it from the [**Chrome Web Store**](https://chromewebstore.google.com/det
 | `manifest.json` | Extension manifest (MV3) |
 | `background.js` | Autosave, window ↔ workflow tracking, switching and all workflow/tab edits |
 | `bg-extras.js` | Undo history, trash, tab groups, move current tab, backups, Chrome sync |
+| `profiles.js` | Profiles: switching, creating, deleting, and the windows of profiles that aren't in use |
 | `webdav.js` | WebDAV client used by the Sync page (Connect) and background sync: login, redirects, check, read, write |
 | `context-menu.js` | Right-click menu: send / copy a tab or save a link into a workflow |
 | `popup.html/.css/.js` | The toolbar popup |
 | `manager.html/.css/.js` | The Session Manager (board, list, canvas, history, settings) |
+| `cards.js` | The Folders and Sites layout styles |
+| `profiles-ui.js` | Profile switcher and Settings → Profiles |
+| `manager-design.css` | Top bar, layout styles, Settings, History and Profiles |
 | `palette.js/.css` | The `Ctrl+K` command palette |
 | `page-palette.js/.css` | The same palette drawn on top of any website (`Ctrl+Shift+K`) |
 | `settings.js` | Default settings and shared helpers |
 | `theme.css/.js`, `icons.js` | Shared theme, colours and line icons |
+| `tests/` | `node tests/profiles.test.js` checks that switching profiles keeps all data (not part of the extension package) |
 | `store-assets/` | Chrome Web Store screenshots and promo tiles (not part of the extension package) |
 
 ## 💬 Feedback & contributing
