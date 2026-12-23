@@ -1479,7 +1479,7 @@ async function settingsPageContent(id, section) {
       ]),
       section("Workflows page", [
         row("Layout", "How workflows are arranged", thumbCtl("display", [["board", "Board"], ["list", "List"], ["canvas", "Canvas"]], LAYOUT_THUMBS)),
-        row("Layout style", "How each workflow looks", thumbCtl("layoutStyle", [["classic", "Classic"], ["folders", "Folders"], ["sites", "Sites"]], STYLE_THUMBS)),
+        row("Layout style", "How each workflow looks", thumbCtl("layoutStyle", [["folders", "Folders"], ["classic", "Classic"], ["sites", "Sites"]], STYLE_THUMBS)),
         row("Command panel", "How it looks here and on websites", thumbCtl("paletteStyle", [["classic", "Classic"], ["preview", "Preview"], ["side", "Side panel"]], PALETTE_THUMBS)),
         densityRow,
         row("Sync layout", "Share positions, sizes and collapsed workflows with your other browsers", switchCtl("syncLayout")),

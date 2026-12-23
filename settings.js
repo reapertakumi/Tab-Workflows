@@ -6,7 +6,7 @@ var DEFAULT_SETTINGS = {
   background: "dots",       // manager background: "plain" | "dots" | "grid" | "graph" | "lines" | …
   density: "comfortable",   // "comfortable" | "compact"
   display: "board",         // manager layout: "board" | "list" | "canvas"
-  layoutStyle: "classic",   // how a workflow looks: "classic" | "folders" | "sites"
+  layoutStyle: "folders",   // how a workflow looks: "classic" | "folders" | "sites"
   paletteStyle: "classic",  // the command palette: "classic" | "preview" (what you selected on the right) | "side" (at the right edge)
   boardWidth: 320,          // column width in Board layout (px)
   boardZoom: 1,             // Ctrl + scroll zoom for Board / List layouts

@@ -6,7 +6,7 @@ The short list shown in the "What's new" window after an update. CHANGELOG.md ha
 
 ### Added
 * **Profiles.** Separate sets of workflows, for example Personal and Work, each with its own colour and icon. Off until you turn them on in Settings → Profiles.
-* **Layout styles.** Classic, Folders or Sites, in Settings → Appearance. Menus and dialogs follow the style.
+* **Layout styles.** Folders is the new look. Classic (the one you know) and Sites are in Settings → Appearance. Menus and dialogs follow the style.
 * **Command panel styles.** Classic, Preview or Side panel, in Settings → Appearance. They work on websites too.
 * **More icons and colours.** 99 icons and 18 colours for your workflows.
 * **Search in Settings.** Type to find a setting on any page.

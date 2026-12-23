@@ -10,8 +10,8 @@
   * With "Separate appearance" each profile keeps its own theme, accent colour, background and layout.
   * Sync belongs to one profile, the one in use when you turn sync on. In the others it waits, so profiles never mix. Backups show which profile they're from and are restored in that profile.
 * **Layout style.** Settings → Appearance has a new choice for how a workflow looks, in Board, List and Canvas:
-  * Classic: the cards you know, still the default.
-  * Folders: a coloured folder with one line per tab.
+  * Folders: a coloured folder with one line per tab. This is the new default.
+  * Classic: the cards you know. Pick it to get the look of 1.0.7 back, with your places on the canvas.
   * Sites: tabs grouped by website, with the open workflow as the one bright panel. The order of your tabs isn't changed. Labels aren't shown in this style.
   * Folders and Sites show long workflows shortened, with "Show more tabs", and each keeps its own places on the canvas.
   * Menus, dialogs, tips, the command palette in the Session Manager and the bar for selected tabs follow the style too: small folders in the colour of the workflow, or bright panels with the actions under headings.

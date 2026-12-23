@@ -9,7 +9,7 @@ function applyAppearance(s) {
   r.dataset.accent = s.accent || "mono";
   r.dataset.bg = s.background || "dots";
   // "Tab display" belongs to the Classic layout style; Folders and Sites have their own rows.
-  r.dataset.style = s.layoutStyle || "classic";
+  r.dataset.style = s.layoutStyle || DEFAULT_SETTINGS.layoutStyle;
   r.dataset.density = r.dataset.style === "classic" ? s.density || "comfortable" : "comfortable";
   if (s.reduceMotion) r.dataset.motion = "reduce";
   else delete r.dataset.motion;
