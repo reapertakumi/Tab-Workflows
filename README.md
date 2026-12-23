@@ -13,8 +13,8 @@ Free, with no account, ads or tracking. For Chrome, Edge, Brave and other Chromi
 </div>
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="store-assets/readme/board-light.webp">
-  <img src="store-assets/readme/board-dark.webp" alt="The Session Manager with six workflows on a board, each with its tabs" width="100%">
+  <source media="(prefers-color-scheme: light)" srcset="store-assets/readme/classic-board-light.webp">
+  <img src="store-assets/readme/classic-board-dark.webp" alt="The Session Manager with six workflows on a board, each with its tabs" width="100%">
 </picture>
 
 ## How it works
