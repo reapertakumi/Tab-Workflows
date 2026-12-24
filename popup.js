@@ -210,7 +210,8 @@ function flashSaved(r) {
 
 let settings = { ...DEFAULT_SETTINGS };
 try { settings = { ...settings, ...JSON.parse(localStorage.getItem(THEME_CACHE_KEY) || "{}") }; } catch (_) {}
-const popupStyle = () => (["tiles", "rail", "search"].includes(settings.popupStyle) ? settings.popupStyle : "list");
+const buttonsUp = () => settings.popupButtons === "top" || (settings.popupButtons !== "bottom" && popupStyle() === "old");
+const popupStyle = () => (["tiles", "rail", "search", "old"].includes(settings.popupStyle) ? settings.popupStyle : "list");
 
 // Hand the switch to the background and close the popup right away;
 // the background finishes the switch on its own.
@@ -418,7 +419,10 @@ const expanded = new Set();          // workflows with their tabs shown (list an
 const inFull = new Set();            // … all of them, not just the first few
 let folded = !settings.popupShowTabs;     // side rail: names of all workflows instead of one workflow's tabs
 let selected = null;                 // side rail: the workflow on the right
-function toggleTabs(id) { expanded.has(id) ? expanded.delete(id) : expanded.add(id); render(); }
+// What you unfolded, for the next time the popup opens (Settings → Popup).
+const VIEW_KEY = "popupView";
+const keepView = () => { try { localStorage.setItem(VIEW_KEY, JSON.stringify({ expanded: [...expanded].slice(-200), folded, selected })); } catch (_) {} };
+function toggleTabs(id) { expanded.has(id) ? expanded.delete(id) : expanded.add(id); keepView(); render(); }
 
 function hostOf(url) {
   try { const u = new URL(url); return /^https?:$/.test(u.protocol) ? u.hostname.replace(/^www\./, "") : ""; } catch (_) { return ""; }
@@ -436,7 +440,8 @@ function favicon(url, stored) {
 function renderTabs(wf) {
   const ul = el("ul", { className: "tabs" });
   const live = isOpenWf(wf) && wf.autosave !== false && settings.autosaveEnabled;
-  const total = countTabs(wf.windows), all = inFull.has(wf.id) || total <= TABS_SHOWN + 1;
+  const old = popupStyle() === "old";              // all tabs, numbered, in a box that scrolls
+  const total = countTabs(wf.windows), all = old || inFull.has(wf.id) || total <= TABS_SHOWN + 1;
   let n = 0;
   (wf.windows || []).forEach((w, wi) => {
     if (wf.windows.length > 1 && (all || n < TABS_SHOWN)) ul.append(el("li", { className: "win", textContent: `Window ${wi + 1}` }));
@@ -446,18 +451,19 @@ function renderTabs(wf) {
       const at = { id: wf.id, win: wi, idx: ti, was: t.url };
       const x = live ? "Close this tab" : "Remove from workflow";
       ul.append(el("li", { title: `${label}\n${t.url}` }, [
+        old ? el("span", { className: "num", textContent: n }) : null,
         el("button", { className: "tab", on: { click: () => { send("focusTab", at); window.close(); } } }, [
           favicon(t.url, t.favIconUrl),
           el("span", { className: "t", textContent: label }),
           t.pinned ? icon("pin", 12) : null,
-          settings.popupSites ? el("span", { className: "host", textContent: hostOf(t.url) }) : null
+          settings.popupSites && !old ? el("span", { className: "host", textContent: hostOf(t.url) }) : null
         ]),
         el("button", { className: "x", title: x, "aria-label": `${x}: ${label}`, html: svgIcon("close", 12), on: { click: () => act("removeTab", at) } })
       ]));
     });
   });
   if (!total) ul.append(el("li", { className: "win", textContent: "No tabs in this workflow yet" }));
-  if (total > TABS_SHOWN + 1) ul.append(el("li", {}, [el("button", { className: "more-tabs" + (all ? " up" : ""), on: { click: () => { all ? inFull.delete(wf.id) : inFull.add(wf.id); render(); } } },
+  if (!old && total > TABS_SHOWN + 1) ul.append(el("li", {}, [el("button", { className: "more-tabs" + (all ? " up" : ""), on: { click: () => { all ? inFull.delete(wf.id) : inFull.add(wf.id); render(); } } },
     [icon("chevron", 16), el("span", { textContent: all ? "Show fewer" : `Show ${total - TABS_SHOWN} more tabs` })])]));
   return ul;
 }
@@ -523,12 +529,12 @@ function autosaveSwitch(wf) {
 }
 function drawTiles(list) {
   const panel = wf => {
-    const open = expanded.has(wf.id);
+    const open = expanded.has(wf.id), tabs = open ? renderTabs(wf) : null;
+    const foot = el("div", { className: "panel-foot" }, [saveBtn(), dividerBtn("Divider"), el("span", { className: "g" }), autosaveSwitch(wf)]);
     return el("section", { className: "panel", "data-id": wf.id, "data-color": wf.color || null }, [
       el("div", { className: "panel-head" }, [el("span", { className: "sq" }), el("h2", { textContent: wf.name }), moreBtn(wf), foldBtn(open, () => toggleTabs(wf.id))]),
       el("div", { className: "meta" }, [el("b", { textContent: "Open now" }), `, ${tabsText(wf)}, saved ${when(wf.savedAt)}`]),
-      extra(wf), open ? renderTabs(wf) : null,
-      el("div", { className: "panel-foot" }, [saveBtn(), dividerBtn("Divider"), el("span", { className: "g" }), autosaveSwitch(wf)])
+      extra(wf), ...(buttonsUp() ? [foot, tabs] : [tabs, foot])
     ]);
   };
   const tile = wf => {
@@ -552,7 +558,8 @@ function drawTiles(list) {
     ]) : null];
   const grid = el("div", { className: "grid" }, list.map(wf => (wf === cur ? panel(wf) : tile(wf))));
   if (!cur && !nowhere) out.push(el("div", { className: "solo-foot" }, [saveBtn(), dividerBtn("Divider")]));       // the one you're in is hidden, or you're reordering
-  grid.append(newBtn("tl new", "New workflow"));
+  const add = newBtn("tl new" + (buttonsUp() ? " wide" : ""), "New workflow");
+  if (!buttonsUp()) grid.append(add); else if (cur) grid.firstChild.after(add); else grid.prepend(add);
   out.push(grid);
   return out;
 }
@@ -563,7 +570,7 @@ function drawRail(list) {
   const names = folded || !selected;
   const wf = state.workflows[selected];
   const chip = w => el("button", { className: "chip" + (!names && w.id === selected ? " sel" : ""), title: w.name, "aria-label": `Show the tabs of ${w.name}`, "aria-pressed": String(!names && w.id === selected),
-    "data-id": w.id, "data-color": w.color || null, html: svgIcon(resolveIcon(w.icon), 18) + (isOpenWf(w) ? "<i></i>" : ""), on: { click: () => { selected = w.id; folded = false; render(); } } });
+    "data-id": w.id, "data-color": w.color || null, html: svgIcon(resolveIcon(w.icon), 18) + (isOpenWf(w) ? "<i></i>" : ""), on: { click: () => { selected = w.id; folded = false; keepView(); render(); } } });
   const sub = w => el("div", { className: "meta" }, [isCurrent(w) ? el("i", { className: "dot" }) : null, isOpenWf(w) ? openText(w) : `${tabsText(w)}, ${when(w.savedAt)}`]);
   const tools = el("div", { className: "rail-tools" }, [managerBtn, themeBtn]);
   const buttons = open => el("div", { className: "pane-foot" }, open
@@ -584,10 +591,35 @@ function drawRail(list) {
   return [el("div", { className: "rail" }, [
     el("div", { className: "chips" }, [...list.map(chip), newBtn("chip add")]),
     el("div", { className: "pane" }, [
-      el("div", { className: "line-row" }, [el("div", { className: "g" }, [el("h2", { textContent: wf.name }), sub(wf)]), moreBtn(wf), foldBtn(true, () => { folded = true; render(); })]),
+      el("div", { className: "line-row" }, [el("div", { className: "g" }, [el("h2", { textContent: wf.name }), sub(wf)]), moreBtn(wf), foldBtn(true, () => { folded = true; keepView(); render(); })]),
       extra(wf), renderTabs(wf)
     ]), tools, buttons(isCurrent(wf) ? null : wf)
   ])];
+}
+
+// ---------- 5. Old (the popup before 1.0.9) ----------
+function drawOld(list) {
+  return [el("div", { className: "section-title" }, [el("span", { textContent: "Workflows" }), el("span", { textContent: list.length || "" })]),
+    el("ul", { className: "cards" }, list.map(wf => {
+      const cur = isCurrent(wf), live = isOpenWf(wf), open = expanded.has(wf.id), windows = (wf.windows || []).length;
+      return el("li", { className: "item" + (cur ? " now" : live ? " elsewhere" : "") + (reordering === wf.id ? " moving" : ""), "data-id": wf.id, "data-color": wf.color || null }, [
+        el("div", { className: "item-head" }, [
+          el("span", { className: "tile", html: svgIcon(resolveIcon(wf.icon), 18) }),
+          el("div", { className: "g" }, [el("div", { className: "name", textContent: wf.name }),
+            el("div", { className: "meta", textContent: `${tabsText(wf)}${windows > 1 ? ` · ${plural(windows, "window")}` : ""} · saved ${timeAgo(wf.savedAt)}` })]),
+          cur ? el("span", { className: "current", textContent: "Open now" })
+            : el("button", { className: "btn sm", title: openTitle(wf), "aria-label": `${live ? "Show" : "Open"} ${wf.name}`, html: (live ? "Show" : "Open") + svgIcon("arrow", 13), on: { click: () => openWorkflow(wf) } })
+        ]),
+        pendingConfirm && pendingConfirm.id === wf.id ? confirmBox(wf) : null,
+        reordering === wf.id ? reorderBar(wf) : el("div", { className: "item-foot" }, [
+          autosaveSwitch(wf), el("span", { className: "g" }),
+          live && wf.autosave === false ? el("button", { className: "iconbtn", title: "Save its open tabs now", "aria-label": `Save the open tabs of ${wf.name} now`, html: svgIcon("save", 15),
+            on: { click: async () => flashSaved(await send("saveIntoWorkflow", { id: wf.id })) } }) : null,
+          foldBtn(open, () => toggleTabs(wf.id)), moreBtn(wf)
+        ]),
+        open ? renderTabs(wf) : null
+      ]);
+    }))];
 }
 
 // ---------- 4. Search first ----------
@@ -683,7 +715,7 @@ function drawStatus(list) {
   const text = !settings.autosaveEnabled ? "Autosave paused – turn it on in Settings"
     : !on ? `Autosave off, saved ${when(cur.savedAt)}`
     : popupStyle() === "tiles" ? plural(list.length, "workflow")
-    : state.currentSession ? `Autosaved, ${plural(openTabsN(), "tab")}` : "Not saved yet";
+    : state.currentSession ? `Autosaved, ${plural(openTabsN(), "tab")}${popupStyle() === "old" ? ", " + timeAgo(state.currentSession.savedAt) : ""}` : "Not saved yet";
   els.status.replaceChildren(...(on && popupStyle() === "tiles" ? [] : [el("span", { className: "dot" + (on ? "" : " off") })]), text);
   els.status.title = state.currentSession && on ? `Saved ${timeAgo(state.currentSession.savedAt)}` : text;
 }
@@ -709,22 +741,27 @@ function render() {
   els.main.classList.toggle("hidden", false);
   const place = find ? els.find : $("topRight");
   if (!rail && managerBtn.parentElement !== place) place.append(managerBtn, themeBtn);
-  els.foot.classList.toggle("hidden", !["list", "search"].includes(style) || !!historyOf);
+  els.foot.classList.toggle("hidden", !["list", "search", "old"].includes(style) || !!historyOf);
   if (historyOf) return renderHistory(state.workflows[historyOf]);
-  if (style === "list") els.foot.replaceChildren(...[newBtn("btn primary", "New"), saveBtn("btn save"), dividerBtn()].filter(Boolean));
+  const up = buttonsUp();
+  document.body.classList.toggle("buttons-up", up);
+  if (up !== (els.foot.nextElementSibling === els.sheet)) up ? els.sheet.before(els.foot) : els.main.after(els.foot);
+  if (style === "list" || style === "old") els.foot.replaceChildren(...[newBtn("btn primary", "New"), saveBtn("btn save"), dividerBtn()].filter(Boolean));
   if (find) els.foot.replaceChildren(...[newBtn("btn ghost", "New"), saveBtn("btn ghost save"), dividerBtn("Divider")].filter(Boolean));
 
   // Everything is rebuilt on every change (a tab loading, autosave…): keep the scroll places and the keyboard focus.
   const scrollers = [".chips", ".pane", ".lines"];
   const places = scrollers.map(s => { const n = els.main.querySelector(s); return n ? n.scrollTop : 0; });
+  const lists = [...els.main.querySelectorAll(".item .tabs")].filter(n => n.scrollTop).map(n => [n.closest("[data-id]").dataset.id, n.scrollTop]);
   const y = document.scrollingElement.scrollTop;
   const had = els.main.contains(document.activeElement) ? controlKey(document.activeElement) : null;
   const hiddenN = Object.values(state.workflows).length - list.length;
   const empty = list.length ? null : el("div", { className: "empty", textContent: hiddenN
     ? "All your workflows are hidden. Show them again in Settings → Popup."
     : "No workflows yet. Save your current tabs or create a new workflow to get started." });
-  els.main.replaceChildren(...[style !== "rail" ? empty : null, ...(style === "tiles" ? drawTiles : style === "rail" ? drawRail : find ? drawSearch : drawList)(list)].filter(Boolean));
+  els.main.replaceChildren(...[style !== "rail" ? empty : null, ...(style === "tiles" ? drawTiles : style === "rail" ? drawRail : find ? drawSearch : style === "old" ? drawOld : drawList)(list)].filter(Boolean));
   scrollers.forEach((s, i) => { const n = places[i] && els.main.querySelector(s); if (n) n.scrollTop = places[i]; });
+  for (const [id, top] of lists) { const n = els.main.querySelector(`[data-id="${id}"] .tabs`); if (n) n.scrollTop = top; }
   document.scrollingElement.scrollTop = y;
   if (had) { const n = [...els.main.querySelectorAll("button, input")].find(b => controlKey(b) === had); if (n) n.focus({ preventScroll: true }); }
   if (!find) return;
@@ -740,6 +777,12 @@ async function load() {
             currentSession: data.currentSession || null, openWindows: data.openWindows || {} };
   if (!shownTabsOnce) {
     shownTabsOnce = true;
+    settings = await getSettings();
+    let view = {};
+    if (settings.popupRemember) try { view = JSON.parse(localStorage.getItem(VIEW_KEY)) || {}; } catch (_) {}
+    for (const id of view.expanded || []) expanded.add(id);
+    folded = !settings.popupShowTabs && view.folded !== false;
+    if (!settings.popupShowTabs) selected = view.selected || null;
     if (settings.popupShowTabs && state.activeWorkflowId) expanded.add(state.activeWorkflowId);
   }
   render();
@@ -780,14 +823,12 @@ const themeBtn = themeToggle();
 $("topRight").append(managerBtn, themeBtn);
 els.find.append(icon("search", 18), findInput);
 
-let settingsSeen = false;
 onSettings(s => {
   // Turned on or off while the popup shows (the preview in Settings).
-  if (!settingsSeen || s.popupShowTabs !== settings.popupShowTabs) {
+  if (s.popupShowTabs !== settings.popupShowTabs) {
     folded = !s.popupShowTabs;
     if (state.activeWorkflowId) s.popupShowTabs ? expanded.add(state.activeWorkflowId) : expanded.delete(state.activeWorkflowId);
   }
-  settingsSeen = true;
   settings = s;
   render();
 });

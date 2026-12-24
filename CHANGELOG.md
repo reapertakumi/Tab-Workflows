@@ -3,12 +3,14 @@
 ## 1.0.9
 
 ### Added
-* **New popup**, in four styles:
+* **New popup**, in five styles:
   * Compact list: one line per workflow, the open one on top. This is the default.
   * Tiles: the open workflow as a bright panel, the others as tiles.
   * Side rail: icons on the left, tabs on the right.
   * Search first: opens with the cursor in a search field. Type to find any workflow or tab, choose with the arrow keys and Enter, or press a workflow's number to open it.
-* **Settings → Popup.** Style, width, open workflow first, show its tabs right away, websites, divider button and hidden workflows, with a live preview.
+  * Old: the cards from before 1.0.9.
+* **Settings → Popup.** Style, buttons at the top or bottom, width, open workflow first, show its tabs right away, remember what's unfolded, websites, divider button and hidden workflows, with a live preview.
+* **The popup remembers what you unfolded.** Workflows with their tabs shown still show them the next time you open it.
 * **History of a workflow.** ⋯ → History, in the popup and the Session Manager, lists earlier versions by day with the tabs that were removed. "Put back" returns one tab, "Go back" the whole version. Versions are kept for 30 days in this browser: up to 30 for the last 24 hours, then 3 a day. This replaces "Backup copies".
 
 ### Changed

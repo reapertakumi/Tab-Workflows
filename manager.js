@@ -1477,7 +1477,9 @@ const POPUP_THUMBS = {
   list: thumbRect(50, 6, 72, 72, "t1", 5) + [0, 1, 2, 3].map(k => thumbRect(56, 12 + k * 13, 8, 8, ["tr", "tb", "t3", "t3"][k]) + thumbRect(69, 14 + k * 13, [30, 38, 26, 32][k], 4, "t4")).join("") + thumbRect(56, 66, 28, 7, "ti", 2) + thumbRect(88, 66, 28, 7, "t2", 2),
   tiles: thumbRect(50, 6, 72, 72, "t1", 5) + thumbRect(56, 12, 60, 24, "ti", 4) + thumbRect(61, 17, 26, 4, "tj") + thumbRect(61, 27, 18, 4, "tj") + [0, 1, 2, 3].map(k => thumbRect(56 + (k % 2) * 31, 40 + (k >> 1) * 17, 29, 14, "t2", 3)).join(""),
   rail: thumbRect(50, 6, 72, 72, "t1", 5) + ["tr", "tb", "t3", "t3"].map((c, k) => thumbRect(55, 12 + k * 14, 10, 10, c, 3)).join("") + thumbRect(70, 6, 1, 72, "t3", 0) + thumbRect(76, 13, 28, 4, "t4") + thumbLines(76, 25, 38, 4) + thumbRect(76, 66, 40, 7, "ti", 2),
-  search: thumbRect(50, 6, 72, 72, "t1", 5) + thumbRect(57, 12, 6, 6, "t4", 3) + thumbRect(68, 13, 30, 4, "t3") + thumbRect(50, 23, 72, 1, "t3", 0) + [0, 1, 2, 3].map(k => thumbRect(57, 29 + k * 12, 6, 6, ["tr", "tb", "t3", "t3"][k]) + thumbRect(68, 30 + k * 12, [26, 32, 20, 28][k], 4, "t4") + (k ? thumbRect(109, 29 + k * 12, 6, 6, "t2") : "")).join("")
+  search: thumbRect(50, 6, 72, 72, "t1", 5) + thumbRect(57, 12, 6, 6, "t4", 3) + thumbRect(68, 13, 30, 4, "t3") + thumbRect(50, 23, 72, 1, "t3", 0) + [0, 1, 2, 3].map(k => thumbRect(57, 29 + k * 12, 6, 6, ["tr", "tb", "t3", "t3"][k]) + thumbRect(68, 30 + k * 12, [26, 32, 20, 28][k], 4, "t4") + (k ? thumbRect(109, 29 + k * 12, 6, 6, "t2") : "")).join(""),
+  old: thumbRect(50, 6, 72, 72, "t1", 5) + thumbRect(56, 11, 27, 7, "ti", 2) + thumbRect(86, 11, 30, 7, "t3", 2) + [0, 1, 2].map(k => thumbRect(56, 22 + k * 18, 60, 16, "t2", 3) + thumbRect(56, 22 + k * 18, 2, 16, ["tr", "tb", "t2"][k], 1)
+    + thumbRect(61, 25 + k * 18, 7, 7, "t3", 2) + thumbRect(71, 26 + k * 18, [22, 28, 18][k], 4, "t4") + thumbRect(105, 26 + k * 18, 8, 4, "t3")).join("")
 };
 function thumbCtl(key, options, pics) {
   return el("div", { className: "thumbs", role: "radiogroup" }, options.map(([v, label]) => el("button", { type: "button", role: "radio", className: "thumb" + (settings[key] === v ? " on" : ""),
@@ -1544,11 +1546,14 @@ async function settingsPageContent(id, section) {
   if (id === "popup") {
     const hidden = sortedWorkflows().filter(w => w.hidden);
     return [section("Look", [
-      row("Style", "How the popup shows your workflows", thumbCtl("popupStyle", [["list", "Compact list"], ["tiles", "Tiles"], ["rail", "Side rail"], ["search", "Search first"]], POPUP_THUMBS)),
+      row("Style", "How the popup shows your workflows", thumbCtl("popupStyle", [["list", "Compact list"], ["tiles", "Tiles"], ["rail", "Side rail"], ["search", "Search first"], ["old", "Old"]], POPUP_THUMBS)),
+      row("Buttons", "New workflow, Save current and the divider. Automatic: at the top in Old, at the bottom in the others",
+        segText("popupButtons", [["auto", "Automatic"], ["top", "Top"], ["bottom", "Bottom"]])),
       row("Width", null, segText("popupWidth", [[340, "Narrow"], [370, "Normal"], [440, "Wide"]]))
     ]), section("What it shows", [
       row("Open workflow first", "The workflow you’re in is always on top", switchCtl("popupOpenFirst")),
       row("Show its tabs right away", "The tabs of the workflow you’re in are unfolded when the popup opens", switchCtl("popupShowTabs")),
+      row("Remember what’s unfolded", "Workflows you unfolded still show their tabs the next time you open the popup", switchCtl("popupRemember")),
       row("Websites", "Addresses next to the tabs, and site icons on the tiles", switchCtl("popupSites")),
       row("Divider button", "Inserts a divider tab after the tab you’re on", switchCtl("popupDivider"))
     ]), hidden.length ? section("Hidden workflows", hidden.map(w => row(w.name, plural(countTabs(w), "tab"),

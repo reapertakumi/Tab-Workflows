@@ -8,10 +8,12 @@ var DEFAULT_SETTINGS = {
   display: "board",         // manager layout: "board" | "list" | "canvas"
   layoutStyle: "folders",   // how a workflow looks: "classic" | "folders" | "sites"
   paletteStyle: "classic",  // the command palette: "classic" | "preview" (what you selected on the right) | "side" (at the right edge)
-  popupStyle: "list",       // the toolbar popup: "list" | "tiles" | "rail" (icons on the left, tabs on the right) | "search"
+  popupStyle: "list",       // the toolbar popup: "list" | "tiles" | "rail" (icons on the left, tabs on the right) | "search" | "old" (cards, as before 1.0.9)
   popupWidth: 370,          // px
   popupOpenFirst: true,     // the workflow you're in on top
   popupShowTabs: false,     // show the tabs of the workflow you're in right away
+  popupRemember: true,      // workflows with their tabs shown still show them the next time
+  popupButtons: "auto",     // New, Save current and the divider: "auto" (top in "old", bottom in the others) | "top" | "bottom"
   popupSites: true,         // website addresses next to the tabs, and site icons on the tiles
   popupDivider: true,       // the divider button
   boardWidth: 320,          // column width in Board layout (px)

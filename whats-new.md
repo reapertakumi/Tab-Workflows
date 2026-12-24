@@ -5,8 +5,8 @@ The short list shown in the "What's new" window after an update. CHANGELOG.md ha
 ## 1.0.9
 
 ### Added
-* **New popup.** One line per workflow. Click a workflow to open it, unfold it to see its tabs. Three more styles: Tiles, Side rail and Search first, which finds any tab as you type.
-* **Settings → Popup.** Choose the style, the width and what the popup shows, with a live preview.
+* **New popup.** One line per workflow. Click a workflow to open it, unfold it to see its tabs. Four more styles: Tiles, Side rail, Search first, which finds any tab as you type, and Old, the popup you know.
+* **Settings → Popup.** Choose the style, the width, buttons at the top or bottom and what the popup shows, with a live preview. Workflows you unfold stay unfolded.
 * **History of a workflow.** ⋯ → History shows its earlier versions by day and the tabs that were removed. Put one tab back, or go back to a whole version.
 
 ### Changed
