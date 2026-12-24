@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.0.9
+
+### Added
+* **New popup.** Compact list (one line per workflow, the open one on top), Tiles (the open workflow as a bright panel, the others as tiles) or Side rail (icons on the left, tabs on the right).
+* **Settings → Popup.** Style, width, open workflow first, show its tabs right away, websites, divider button and hidden workflows, with a live preview.
+* **History of a workflow.** ⋯ → History, in the popup and the Session Manager, lists earlier versions by day with the tabs that were removed. "Put back" returns one tab, "Go back" the whole version. Versions are kept for 30 days in this browser: up to 30 for the last 24 hours, then 3 a day. This replaces "Backup copies".
+
+### Changed
+* **Undo only undoes one change.** In History, any change can be undone on its own; workflows and changes made since then stay. "Restore only this" is gone, as every undo now works that way.
+* Exported files also contain colour, tags, note and "hidden".
+
+### Removed
+* Websites can no longer load site icons through the extension, which could have told them which sites you visited. The command panel on websites gets its icons from the extension itself.
+
+### Fixed
+* Undo made workflows created after the change disappear, left extra windows open, was reversed for pinned tabs and by sync, and didn't make a deleted open workflow the active one again.
+* Closing a tab in the popup or Session Manager could close another one when tabs had just changed or a window was closed. Ticked tabs now stay ticked when others close.
+* "Remove duplicates" removed dividers, and pages of web apps such as Gmail's Inbox and Sent.
+* Popup: a Delete question took the keyboard while you typed the name of a new workflow.
+* "New window" mode: deleting a workflow open in another window, or opening one while your tabs weren't in a workflow, saved those tabs in the wrong workflow. The active workflow is also updated after the extension was idle.
+* A browser crash while switching can no longer save the wrong tabs in the workflow you were leaving.
+* "Save & open" doesn't open the other workflow if saving failed.
+* Sync: deleted unsorted tabs came back, a change to pinned tabs alone wasn't uploaded, and "Sync layout" left out the canvas positions of Folders and Sites.
+* Restoring an exported file as a backup made workflows that couldn't be opened or deleted. Damaged files are now checked first.
+* Export and import lost colour, tags and notes.
+* With autosave off, clicking a tab of the open workflow opened it twice.
+* Reordering tabs could change which tab is in front when you open the workflow.
+* Canvas: "Tidy up" wasn't saved. "Add tab": what you typed disappeared when the board was redrawn.
+* The divider shortcut was shown wrongly, the ✓ on the toolbar icon could stay, pressing Ctrl+K twice quickly could leave a second palette, and messages said "Deleted" or "Added" when it had failed.
+
 ## 1.0.8
 
 ### Added

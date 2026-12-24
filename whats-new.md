@@ -2,6 +2,24 @@
 
 The short list shown in the "What's new" window after an update. CHANGELOG.md has the details.
 
+## 1.0.9
+
+### Added
+* **New popup.** One line per workflow. Click a workflow to open it, unfold it to see its tabs. Two more styles: Tiles and Side rail.
+* **Settings → Popup.** Choose the style, the width and what the popup shows, with a live preview.
+* **History of a workflow.** ⋯ → History shows its earlier versions by day and the tabs that were removed. Put one tab back, or go back to a whole version.
+
+### Changed
+* Undo only undoes the one change you pick. Everything else, also newer changes, stays as it is.
+* Autosave, Edit, Reorder and Hide are in the ⋯ menu of the popup.
+
+### Fixed
+* Closing or moving a tab right after others changed never hits a different tab.
+* "Remove duplicates" no longer removes dividers.
+* "New window" mode: tabs of other windows no longer end up in the wrong workflow.
+* Undo and deleted unsorted tabs are no longer reversed by sync.
+* Many smaller fixes. CHANGELOG.md has them all.
+
 ## 1.0.8
 
 ### Added

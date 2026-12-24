@@ -42,19 +42,23 @@ function closePalette() {
   if (fn) try { fn(); } catch (e) { console.error(e); }
 }
 
+let paletteOpening = false;       // still reading: pressing the shortcut twice must not open two
 async function openPalette(opts = {}) {
   if (paletteEl) { paletteEl.querySelector("input").focus(); return; }
+  if (paletteOpening) return;
+  paletteOpening = true;
   paletteOnClose = opts.onClose || null;
   const style = ["preview", "side"].includes(opts.style) ? opts.style : "classic", modern = style !== "classic";
   const sendMsg = opts.send || ((type, payload) => send(type, payload));
   const { workflows = {}, looseTabs = [], activeWorkflowId = null, openWindows = {} } =
-    await chrome.storage.local.get(["workflows", "looseTabs", "activeWorkflowId", "openWindows"]);
+    await chrome.storage.local.get(["workflows", "looseTabs", "activeWorkflowId", "openWindows"]).finally(() => { paletteOpening = false; });
+  if (opts.mount && !opts.mount.isConnected) return;        // closed again meanwhile
   const list = Object.values(workflows).sort(workflowOrder);
   const openIds = new Set(Object.values(openWindows || {}));
   if (activeWorkflowId) openIds.add(activeWorkflowId);
 
   const fav = url => /^https?:/i.test(url)
-    ? `<img src="${chrome.runtime.getURL("/_favicon/?pageUrl=" + encodeURIComponent(url) + "&size=32")}" alt="">`
+    ? opts.pageIcons ? `<img data-fav="${encodeURIComponent(url)}" alt="">` : `<img src="${chrome.runtime.getURL("/_favicon/?pageUrl=" + encodeURIComponent(url) + "&size=32")}" alt="">`
     : svgIcon("globe2", 15);
   const host = u => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (_) { return u; } };
   const done = () => closePalette();
@@ -82,7 +86,7 @@ async function openPalette(opts = {}) {
     title: t.name || t.title || t.url,
     sub: `${name} · ${host(t.url)}`,
     keywords: t.url,
-    run: async () => { await sendMsg("focusTab", { id: wf.id, win: wi, idx: ti }); done(); }
+    run: async () => { await sendMsg("focusTab", { id: wf.id, win: wi, idx: ti, was: t.url }); done(); }
   })));
   list.forEach(wf => addTabs(wf, wf.name));
   addTabs({ id: "__loose", windows: [{ tabs: looseTabs }] }, "Unsorted tabs");

@@ -4,7 +4,7 @@
 //   currentSession   : { savedAt, windows: [ { tabs: [Tab], activeIndex } ] }   <- always overwritten
 //   workflows        : { [id]: { id, name, icon, autosave, createdAt, savedAt, windows } }
 //   activeWorkflowId : id | null  <- the workflow you're in (focused one in "new window" mode)
-//   openWindows      : { [windowId]: workflowId }  <- which browser window belongs to which workflow
+//   openWindows      : { [windowId]: workflowId | NO_WF }  <- which browser window belongs to which workflow
 //   looseTabs        : [Tab]  <- "Unsorted tabs" in the manager
 //   settings         : see settings.js
 //   profiles, windowProfiles, "profile:<id>" : see profiles.js
@@ -29,13 +29,13 @@ function pauseAutosave() { switchDepth++; switching = true; clearTimeout(saveTim
 function resumeAutosave() { switchDepth = Math.max(0, switchDepth - 1); switching = switchDepth > 0; }
 let saveTimer = null;
 let settings = { ...DEFAULT_SETTINGS };
-getSettings().then(s => { settings = s; });
+const settingsReady = getSettings().then(s => { settings = s; }).catch(() => {});
 chrome.storage.onChanged.addListener((ch, area) => {
   if (area === "local" && ch.settings) settings = { ...DEFAULT_SETTINGS, ...(ch.settings.newValue || {}) };
 });
 
 // ---------- serialized task queue (avoid read/modify/write races) ----------
-let queue = Promise.resolve();
+let queue = settingsReady;      // an event can wake this worker up: nothing runs before the settings are known
 function enqueue(fn) {
   const run = queue.then(fn, fn);
   queue = run.catch(() => {});
@@ -70,8 +70,10 @@ async function getOpenWindows() {
   return openWindows;
 }
 
-// Which workflow a window belongs to.
-const ownerOf = (windowId, map, activeId) => map[windowId] || activeId || null;
+// Which workflow a window belongs to. NO_WF ("new window" mode): in no workflow, so its tabs are never saved into one.
+const NO_WF = "__none";
+const ownerOf = (windowId, map, activeId) => map[windowId] === NO_WF
+  ? (settings.switchMode === "windows" ? null : activeId || null) : map[windowId] || activeId || null;
 
 // ---------- reading the browser ----------
 // Normal windows (stable order by id) with the tabs we keep: no extension pages, optionally no New Tabs.
@@ -165,7 +167,7 @@ async function snapshotOf(wins, ownPins = () => false) {
 // Snapshot of the windows that belong to the active workflow (all of them in "replace" mode).
 async function takeSnapshot() {
   const [wins, map, { activeWorkflowId }] = await Promise.all([readWindows(), getOpenWindows(), loadState()]);
-  return snapshotOf(wins.filter(w => !map[w.windowId] || map[w.windowId] === activeWorkflowId));
+  return snapshotOf(wins.filter(w => ownerOf(w.windowId, map, activeWorkflowId) === activeWorkflowId));
 }
 
 // Keep the custom names you gave tabs when a workflow is re-saved from the open tabs.
@@ -209,10 +211,11 @@ async function saveNow({ stamp = false } = {}) {
   const { workflows = {}, activeWorkflowId = null } = await chrome.storage.local.get(["workflows", "activeWorkflowId"]);
   const map = await getOpenWindows();
 
-  // In "new window" mode, windows nobody owns yet join the active workflow for good.
+  // In "new window" mode, windows nobody owns yet join the active workflow for good (without one: no workflow).
   let mapChanged = false;
-  if (s.switchMode === "windows" && activeWorkflowId && workflows[activeWorkflowId]) {
-    for (const w of wins) if (!map[w.windowId]) { map[w.windowId] = activeWorkflowId; mapChanged = true; }
+  if (s.switchMode === "windows") {
+    const owner = workflows[activeWorkflowId] ? activeWorkflowId : NO_WF;
+    for (const w of wins) if (!map[w.windowId]) { map[w.windowId] = owner; mapChanged = true; }
   }
 
   const ownPins = pinsOwnedBy(workflows, map, activeWorkflowId);
@@ -396,8 +399,8 @@ chrome.windows.onCreated.addListener(win => {
     if (switching || settings.switchMode !== "windows") return;
     const map = await getOpenWindows();
     const { activeWorkflowId } = await chrome.storage.local.get("activeWorkflowId");
-    if (map[win.id] || !activeWorkflowId) return;
-    map[win.id] = activeWorkflowId;
+    if (map[win.id]) return;
+    map[win.id] = activeWorkflowId || NO_WF;
     await chrome.storage.local.set({ openWindows: map });
   });
 });
@@ -406,9 +409,8 @@ chrome.windows.onCreated.addListener(win => {
 // (Windows a workflow switch opens get them in openInNewWindows.)
 chrome.windows.onCreated.addListener(win => {
   if (win.type !== "normal" || win.incognito || switching) return;
-  if (!settings.keepPinnedTabs || !["every", "sync"].includes(settings.pinnedScope)) return;
   setTimeout(() => enqueue(async () => {
-    if (switching) return;
+    if (switching || !settings.keepPinnedTabs || !["every", "sync"].includes(settings.pinnedScope)) return;
     // A window of a workflow that leaves pinned tabs out doesn't get them.
     const own = await readWindows();
     const here = own.find(w => w.windowId === win.id);
@@ -436,13 +438,15 @@ chrome.windows.onRemoved.addListener(windowId => {
 
 // In "new window" mode the active workflow follows the focused window.
 chrome.windows.onFocusChanged.addListener(windowId => {
-  if (windowId === chrome.windows.WINDOW_ID_NONE || settings.switchMode !== "windows") return;
+  if (windowId === chrome.windows.WINDOW_ID_NONE) return;
   enqueue(async () => {
+    if (settings.switchMode !== "windows") return;
     const map = await getOpenWindows();
     const owner = map[windowId];
     if (!owner) return;
-    const { activeWorkflowId } = await chrome.storage.local.get("activeWorkflowId");
-    if (owner !== activeWorkflowId) await chrome.storage.local.set({ activeWorkflowId: owner });
+    const { activeWorkflowId = null } = await chrome.storage.local.get("activeWorkflowId");
+    const next = owner === NO_WF ? null : owner;
+    if (next !== activeWorkflowId) await chrome.storage.local.set({ activeWorkflowId: next });
   });
 });
 
@@ -450,7 +454,7 @@ chrome.windows.onFocusChanged.addListener(windowId => {
 async function reconcileWindows() {
   const s = await getSettings();
   if (s.switchMode !== "windows") { await chrome.storage.local.set({ openWindows: {} }); return; }
-  const { workflows } = await loadState();
+  const { workflows, activeWorkflowId } = await loadState();
   const wins = await readWindows();
   const map = {};
   for (const w of wins) {
@@ -466,6 +470,8 @@ async function reconcileWindows() {
     }
     if (best && score >= 0.5) map[w.windowId] = best;
   }
+  // The workflow you're in was found, so the windows left over aren't part of it.
+  if (Object.values(map).includes(activeWorkflowId)) for (const w of wins) if (!map[w.windowId]) map[w.windowId] = NO_WF;
   await chrome.storage.local.set({ openWindows: map });
 }
 
@@ -519,13 +525,14 @@ async function waitForRestoredTabs() {
 
 // ---------- live workflows ----------
 // The real windows of a workflow whose edits should also change real tabs, or null.
-async function liveLayoutFor(id) {
+// anyway: also when its autosave is off (to go to one of its tabs).
+async function liveLayoutFor(id, anyway = false) {
   if (!id || id === LOOSE) return null;
   const s = await getSettings();
-  if (!s.autosaveEnabled) return null;
+  if (!s.autosaveEnabled && !anyway) return null;
   const { workflows, activeWorkflowId } = await loadState();
   const wf = workflows[id];
-  if (!wf || wf.autosave === false) return null;
+  if (!wf || (wf.autosave === false && !anyway)) return null;
   const map = await getOpenWindows();
   let mine = (await readWindows()).filter(w => ownerOf(w.windowId, map, activeWorkflowId) === id);
   if (keepPins() && !wf.noPins && mine.length) {
@@ -537,6 +544,12 @@ async function liveLayoutFor(id) {
   if (mine.length) return mine;
   return id === activeWorkflowId && s.switchMode !== "windows" ? [] : null;
 }
+
+// The real tab of a saved tab – only when it really shows the same link, so a wrong tab is never closed or changed.
+const liveAt = (layout, win, idx, tab) => {
+  const t = layout && layout[win] && layout[win].tabs[idx];
+  return t && tab && t.url === tab.url ? t : null;
+};
 
 async function mapWindow(windowId, id) {
   if (settings.switchMode !== "windows" || !windowId) return;
@@ -676,6 +689,7 @@ async function openSavedWindow(sw, opts, lazy = false) {
 const GROUP_COPIES_MAX = 100;
 
 let groupCopiesPaused = false;
+let leavingId = null;          // the workflow being switched away from (none is active meanwhile)
 async function saveGroupCopies(tabs) {
   if (!HAS_GROUPS || groupCopiesPaused) return;
   const byGroup = new Map();
@@ -686,7 +700,7 @@ async function saveGroupCopies(tabs) {
   });
   if (!byGroup.size) return;
   const { workflows, activeWorkflowId } = await loadState();
-  const wf = workflows[activeWorkflowId];
+  const wf = workflows[activeWorkflowId || leavingId];
   const { groupCopies = [] } = await chrome.storage.local.get("groupCopies");
   for (const [gid, list] of byGroup) {
     const g = await chrome.tabGroups.get(gid).catch(() => null);
@@ -842,14 +856,13 @@ async function openInNewWindows(id, savedWindows) {
   await chrome.storage.local.set({ openWindows: map });
 }
 
-// Before opening another window, tie every unowned window to the workflow you're in now,
+// Before opening another window, tie every unowned window to the workflow you're in now (or to none),
 // so it keeps autosaving into that workflow instead of following focus.
 async function claimUnownedWindows(activeId) {
-  if (!activeId) return;
   const map = await getOpenWindows();
   const wins = await ownWindows();
   let changed = false;
-  for (const w of wins) if (!map[w.id]) { map[w.id] = activeId; changed = true; }
+  for (const w of wins) if (!map[w.id]) { map[w.id] = activeId || NO_WF; changed = true; }
   if (changed) await chrome.storage.local.set({ openWindows: map });
 }
 
@@ -874,6 +887,13 @@ async function withSwitching(fn) {
     await chrome.storage.session?.remove("switchingWorkflow").catch(() => {});
     if (!switching) await saveNow().catch(() => {});
   }
+}
+
+// While the tabs are swapped no workflow is active: if the browser stops halfway, the workflow you leave
+// isn't overwritten with half-switched tabs.
+async function leaveActive(id) {
+  leavingId = id;
+  await chrome.storage.local.set({ activeWorkflowId: null });
 }
 
 // Every tab has a real address (not blank / still being created) – at least 0.8 s, at most 6 s.
@@ -908,7 +928,7 @@ async function saveAsWorkflow({ name, icon }) {
   };
   // The windows that were saved now belong to the new workflow.
   const map = await getOpenWindows();
-  for (const k of Object.keys(map)) if (map[k] === activeWorkflowId) map[k] = id;
+  for (const k of Object.keys(map)) if (map[k] === (activeWorkflowId || NO_WF)) map[k] = id;
   await persist({ workflows, activeWorkflowId: id, currentSession: snap, openWindows: map });
   return id;
 }
@@ -1004,7 +1024,7 @@ async function deleteWorkflow({ id }) {
     await chrome.storage.local.set({ tombstones });
   }
   const map = await getOpenWindows();
-  for (const k of Object.keys(map)) if (map[k] === id) delete map[k];
+  for (const k of Object.keys(map)) if (map[k] === id) map[k] = NO_WF;
   const update = { workflows, openWindows: map };
   if (activeWorkflowId === id) update.activeWorkflowId = null;
   await persist(update);
@@ -1055,6 +1075,7 @@ async function openWorkflow({ id, pinned }) {
   await saveNow(); // save what is open right now (each workflow only if its autosave is on)
   const plan = pinSwitchPlan(workflows[activeWorkflowId], target);
   await withSwitching(async () => {
+    await leaveActive(activeWorkflowId);
     await replaceAllTabs(target.windows, plan.keep);
     if (plan.restore) await restoreSharedPins();
     if (extraPins.length) {
@@ -1091,6 +1112,7 @@ async function createWorkflow({ name, icon, save = { mode: "none" } }) {
   await withSwitching(async () => {
     if (windowsMode) await openInNewWindows(id, null); // a new window with one empty tab
     else {
+      await leaveActive(activeWorkflowId);
       await replaceAllTabs(null, plan.keep);            // closes everything, leaves one empty tab
       if (plan.restore) await restoreSharedPins();
     }
@@ -1116,9 +1138,10 @@ async function moveTab({ from, to, copy = false }) {
 
   const srcLayout = await liveLayoutFor(from.id);
   const dstLayout = from.id === to.id ? srcLayout : await liveLayoutFor(to.id);
-  const liveTab = srcLayout && srcLayout[from.win] ? srcLayout[from.win].tabs[from.idx] : null;
+  const liveTab = liveAt(srcLayout, from.win, from.idx, tab);
 
   // --- storage ---
+  const shown = sw.tabs[sw.activeIndex || 0];      // the tab that's in front, also after the others moved around it
   if (!copy) {
     sw.tabs.splice(from.idx, 1);
     if (from.idx < (sw.activeIndex || 0)) sw.activeIndex--;
@@ -1134,6 +1157,7 @@ async function moveTab({ from, to, copy = false }) {
   if (copy || sw !== tw) delete placed.group;      // leaving its window = leaving its tab group
   tw.tabs.splice(idx, 0, placed);
   if (sw !== tw || copy) { if (idx <= (tw.activeIndex || 0) && tw.tabs.length > 1) tw.activeIndex = (tw.activeIndex || 0) + 1; }
+  else { const at = tw.tabs.indexOf(shown === tab ? placed : shown); if (at >= 0) tw.activeIndex = at; }
   for (const w of [src, dst]) { w.windows = w.windows.filter(x => x.tabs.length); w.windows.forEach(fixActive); w.savedAt = Date.now(); }
   await persist({ workflows });
 
@@ -1233,7 +1257,7 @@ async function removeTab({ id, win, idx, trash = true }) {
   if (!w || !w.tabs[idx]) return;
   if (trash) await addToTrash({ kind: "tabs", fromId: id, fromName: wf.name, tabs: [w.tabs[idx]] });
   const layout = await liveLayoutFor(id);
-  const liveTab = layout && layout[win] ? layout[win].tabs[idx] : null;
+  const liveTab = liveAt(layout, win, idx, w.tabs[idx]);
 
   const [gone] = w.tabs.splice(idx, 1);
   if (gone && gone.section && w.tabs[idx] && !w.tabs[idx].section) w.tabs[idx].section = gone.section;
@@ -1278,7 +1302,7 @@ async function editTab({ id, win, idx, name, url }) {
   const tab = workflows[id] && workflows[id].windows[win] && workflows[id].windows[win].tabs[idx];
   if (!tab) return;
   const layout = await liveLayoutFor(id);
-  const liveTab = layout && layout[win] ? layout[win].tabs[idx] : null;
+  const liveTab = liveAt(layout, win, idx, tab);
 
   if (name !== undefined) {
     name = String(name || "").trim();
@@ -1297,13 +1321,14 @@ async function editTab({ id, win, idx, name, url }) {
   if (urlChanged && liveTab) await chrome.tabs.update(liveTab.id, { url }).catch(() => {});
 }
 
-// Focus a tab of a live workflow, or open a saved tab in the current window.
+// Go to a tab of an open workflow, or open a saved tab in the current window.
 async function focusTab({ id, win, idx }) {
   const { workflows } = await loadState();
   const tab = workflows[id] && workflows[id].windows[win] && workflows[id].windows[win].tabs[idx];
   if (!tab) return;
-  const layout = await liveLayoutFor(id);
-  const lt = layout && layout[win] && layout[win].tabs[idx];
+  const layout = await liveLayoutFor(id, true);
+  const at = layout && findTab(layout, win, idx, tab.url);
+  const lt = at && layout[at.win].tabs[at.idx];
   if (lt) {
     await chrome.tabs.update(lt.id, { active: true });
     await chrome.windows.update(lt.windowId, { focused: true });
@@ -1327,7 +1352,7 @@ async function setTabPinned({ id, win, idx, pinned }) {
   const tab = w && w.tabs[idx];
   if (!tab) return;
   const layout = await liveLayoutFor(id);
-  const liveTab = layout && layout[win] ? layout[win].tabs[idx] : null;
+  const liveTab = liveAt(layout, win, idx, tab);
 
   if (pinned && keepPins() && !wf.noPins) {
     w.tabs.splice(idx, 1);
@@ -1335,17 +1360,19 @@ async function setTabPinned({ id, win, idx, pinned }) {
     wf.windows.forEach(fixActive);
     wf.savedAt = Date.now();
     await persist({ workflows });
+    pinnedNow = { id, url: tab.url };
     if (liveTab) await chrome.tabs.update(liveTab.id, { pinned: true }).catch(() => {});
     else { const fw = await focusedNormalWindow(); if (fw) await addPinnedTabs(fw.id, [tab]); }
     return;
   }
 
   // Saved in the workflow with its pinned flag; pinned tabs always sit at the front of their window.
+  const shown = w.tabs[w.activeIndex || 0];
   w.tabs.splice(idx, 1);
   tab.pinned = !!pinned;
   const pinnedCount = w.tabs.filter(t => t.pinned).length;
   w.tabs.splice(pinnedCount, 0, tab);
-  fixActive(w);
+  w.activeIndex = Math.max(0, w.tabs.indexOf(shown));
   wf.savedAt = Date.now();
   await persist({ workflows });
   if (liveTab) await chrome.tabs.update(liveTab.id, { pinned: !!pinned }).catch(() => {});
@@ -1431,6 +1458,13 @@ async function sortWorkflow({ id, by = "title" }) {
   await persist({ workflows });
 }
 
+// The same link twice is a duplicate. A "#section" of a page doesn't make it another one, but a "#/page" or a web
+// app's "#inbox" does. Dividers never are duplicates (null).
+function dupKey(url) {
+  if (isDividerUrl(url)) return null;
+  return /#[/!]/.test(url) || /^https:\/\/(mail|calendar|contacts)\.|^https:\/\/[^/]+\/?#/i.test(url) ? url : url.replace(/#.*$/, "");
+}
+
 async function dedupeWorkflow({ id }) {
   const { workflows } = await loadState();
   const wf = workflows[id];
@@ -1442,10 +1476,10 @@ async function dedupeWorkflow({ id }) {
   wf.windows.forEach((w, wi) => {
     const keep = [];
     w.tabs.forEach((t, i) => {
-      const k = t.url.replace(/#.*$/, "");
-      if (seen.has(k)) {
+      const k = dupKey(t.url);
+      if (k && seen.has(k)) {
         removed++;
-        const lt = layout && layout[wi] && layout[wi].tabs[i];
+        const lt = liveAt(layout, wi, i, t);
         if (lt) closeIds.push(lt.id);
       } else { seen.add(k); keep.push(t); }
     });
@@ -1472,20 +1506,33 @@ async function clearWorkflow({ id }) {
   if (layout && layout.length) await closeLiveTabs(layout.flatMap(w => w.tabs.map(t => t.id)), layout);
 }
 
+// A workflow from a file: only the fields we know, in the form we expect, so a damaged file can't break anything.
+function cleanWorkflow(w) {
+  const windows = (Array.isArray(w.windows) ? w.windows : [])
+    .map(x => {
+      const groups = {};
+      for (const [k, g] of Object.entries((x && x.groups) || {})) if (g) groups[k] = { title: String(g.title || ""), color: String(g.color || "grey"), collapsed: !!g.collapsed };
+      return { activeIndex: Number(x && x.activeIndex) || 0, tabs: (Array.isArray(x && x.tabs) ? x.tabs : []).filter(t => t && t.url).map(cleanTab),
+               ...(Object.keys(groups).length ? { groups } : {}) };
+    })
+    .filter(x => x.tabs.length);
+  windows.forEach(fixActive);
+  localizeDividers(windows);
+  const tags = (Array.isArray(w.tags) ? w.tags : []).map(t => String(t).trim().toLowerCase()).filter(Boolean).slice(0, 12);
+  return {
+    name: String(w.name || "Imported"), icon: String(w.icon || "folder"), autosave: w.autosave !== false, windows,
+    ...(w.color && WF_COLORS.includes(w.color) ? { color: w.color } : {}), ...(tags.length ? { tags } : {}),
+    ...(w.note ? { note: String(w.note).slice(0, 2000) } : {}), ...(w.hidden ? { hidden: true } : {}), ...(w.noPins ? { noPins: true } : {})
+  };
+}
+
 async function importWorkflows({ workflows: incoming = [] }) {
   const { workflows } = await loadState();
   let n = 0;
   for (const w of incoming) {
-    const windows = (w.windows || [])
-      .map(x => ({ activeIndex: x.activeIndex || 0, tabs: (x.tabs || []).filter(t => t && t.url).map(cleanTab),
-                   ...(x.groups ? { groups: x.groups } : {}) }))
-      .filter(x => x.tabs.length);
-    windows.forEach(fixActive);
+    if (!w || typeof w !== "object") continue;
     const id = newId() + n;
-    workflows[id] = {
-      id, name: String(w.name || "Imported"), icon: String(w.icon || "folder"),
-      autosave: w.autosave !== false, createdAt: Date.now() + n, savedAt: Date.now(), windows
-    };
+    workflows[id] = { ...cleanWorkflow(w), id, createdAt: Date.now() + n, savedAt: Date.now() };
     n++;
   }
   await persist({ workflows });
@@ -1525,18 +1572,43 @@ const handlers = {
     const { backups = [] } = await chrome.storage.local.get("backups");
     return backups[0] ? downloadBackup(JSON.stringify(backups[0].data), backups[0].data.createdAt) : false;
   },
-  restoreBackup, deleteBackup, syncNow, syncInfo, syncPull, multiSyncNow, syncMergeRemote, kickDevice,
+  restoreBackup, deleteBackup, setLooseBase, syncNow, syncInfo, syncPull, multiSyncNow, syncMergeRemote, kickDevice,
   listRemoteBackups, restoreRemoteBackup,
   saveNow: () => saveNow()
 };
 
+// Pages name a tab by its place and the link it showed there (`was`). Look it up as things are now: a tab may have been
+// closed, opened or moved since the page was drawn, and another tab must never be hit instead.
+async function relocate(p) {
+  const many = Array.isArray(p.items) && p.items.some(it => it.was);
+  const one = p.was ? p : p.from && p.from.was ? p.from : null;
+  if (!many && !one) return p;
+  await saveNow();
+  const { workflows } = await loadState();
+  const find = (id, it, used) => findTab(workflows[id] && workflows[id].windows, it.win, it.idx, it.was, used);
+  const gone = () => new Error(many ? "Those tabs aren’t there any more." : "That tab isn’t there any more.");
+  if (many) {
+    const used = new Set();
+    const items = p.items.map(it => (it.was ? find(p.id || p.fromId, it, used) : it)).filter(Boolean);
+    if (!items.length) throw gone();
+    return { ...p, items };
+  }
+  const at = find(one.id, one);
+  if (!at) throw gone();
+  return one === p ? { ...p, ...at } : { ...p, from: { ...p.from, ...at } };
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  const fn = handlers[msg && msg.type];
+  const fn = msg && Object.hasOwn(handlers, msg.type) ? handlers[msg.type] : null;
+  if (msg && msg.type === "siteIcon") {      // only reads, so it doesn't wait in line
+    siteIcon(msg.payload || {}).then(result => sendResponse({ ok: true, result }), () => sendResponse({ ok: false }));
+    return true;
+  }
   if (!fn) return false;
   enqueue(async () => {
+    const p = await relocate(msg.payload || {});
     // Remember how things were, so this change can be undone.
-    if (UNDOABLE.has(msg.type)) changeAt = await pushHistory(await undoLabel(msg.type, msg.payload || {}));
-    try { return await fn(msg.payload || {}); } finally { changeAt = 0; }
+    return UNDOABLE.has(msg.type) ? withHistory(await undoLabel(msg.type, p), () => fn(p)) : fn(p);
   })
     .then(result => sendResponse({ ok: true, result }))
     .catch(err => sendResponse({ ok: false, error: String((err && err.message) || err) }));

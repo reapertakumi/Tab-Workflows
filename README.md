@@ -59,7 +59,7 @@ All of them can be changed. On a Mac, use <kbd>⌘</kbd> instead of <kbd>Ctrl</k
 ## Everything else
 
 - **Organise:** drag tabs between workflows, select several at once, remove duplicates, sort by title or website, and add notes, tags, colours and icons.
-- **Undo:** the last 25 changes can be undone. Deleted workflows and tabs stay in the trash for 30 days.
+- **Undo:** each of the last 25 changes can be undone on its own. ⋯ → History shows a workflow's earlier versions by day, with the tabs that were removed. Deleted workflows and tabs stay in the trash for 30 days.
 - **Backups:** made every day, with the last 10 kept. They can also be saved to your Downloads folder.
 - **Profiles:** separate sets of workflows, for example Personal and Work. Off until you turn them on in Settings.
 - **Dividers:** named, coloured tabs that split up your tab strip.
@@ -139,6 +139,7 @@ node tests/whats-new.test.js
 | `sync-core.js`, `webdav.js` | Encrypting and merging, and the WebDAV client |
 | `context-menu.js` | The right-click menu |
 | `popup.*` | The toolbar popup |
+| `history.js` | ⋯ → History of a workflow, in the popup and the Session Manager |
 | `manager.*`, `manager-design.css` | The Session Manager |
 | `cards.js` | The Folders and Sites styles |
 | `divider.*` | The divider tabs |

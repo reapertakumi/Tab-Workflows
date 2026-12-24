@@ -8,7 +8,7 @@ const PROFILE_EMPTY = {
   workflows: {}, activeWorkflowId: null, openWindows: {}, looseTabs: [], currentSession: null, history: [], trash: [],
   groupCopies: [], canvas: null, collapsed: [], layoutAt: 0, tombstones: {}, wfCopies: {}, lastBackupAt: 0
 };
-const APPEARANCE_KEYS = ["theme", "accent", "background", "density", "display", "layoutStyle", "paletteStyle", "boardWidth", "boardZoom"];
+const APPEARANCE_KEYS = ["theme", "accent", "background", "density", "display", "layoutStyle", "paletteStyle", "popupStyle", "boardWidth", "boardZoom"];
 const parkedKey = id => "profile:" + id;
 const pickKeys = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]));
 

@@ -17,7 +17,8 @@ To do its job, the extension reads and stores the following **on your device**:
 - **What you create in the extension:** workflow names, icons, colours, notes and tags; tab names you
   edit; tabs you add to "Unsorted tabs".
 - **Extension records:** your settings, a list of recent changes (for Undo), the trash (deleted
-  workflows and removed tabs), saved copies of deleted tab groups, and automatic backups.
+  workflows and removed tabs), saved copies of deleted tab groups, earlier versions of
+  each workflow (30 days), and automatic backups.
 - **Sync details (only if you turn sync on):** your sync passphrase and, depending on the method you
   choose, a GitHub token, a server address, or a WebDAV address, username and password.
 

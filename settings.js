@@ -8,6 +8,12 @@ var DEFAULT_SETTINGS = {
   display: "board",         // manager layout: "board" | "list" | "canvas"
   layoutStyle: "folders",   // how a workflow looks: "classic" | "folders" | "sites"
   paletteStyle: "classic",  // the command palette: "classic" | "preview" (what you selected on the right) | "side" (at the right edge)
+  popupStyle: "list",       // the toolbar popup: "list" | "tiles" | "rail" (icons on the left, tabs on the right)
+  popupWidth: 370,          // px
+  popupOpenFirst: true,     // the workflow you're in on top
+  popupShowTabs: false,     // show the tabs of the workflow you're in right away
+  popupSites: true,         // website addresses next to the tabs, and site icons on the tiles
+  popupDivider: true,       // the divider button
   boardWidth: 320,          // column width in Board layout (px)
   boardZoom: 1,             // Ctrl + scroll zoom for Board / List layouts
   reduceMotion: false,      // turn off animations and sliding highlights (the system setting is always respected too)
@@ -75,6 +81,18 @@ async function getProfiles() {
   const { profiles } = await chrome.storage.local.get("profiles");
   return profiles || { list: [{ id: "default", name: "Personal", color: "blue" }], active: "default", syncId: "default" };
 }
+
+// A tab the page showed at win:idx with this link, looked up in the windows as they are now (tabs may have moved,
+// closed or opened since). The nearest one with the same link wins. `used`: places already taken by other tabs.
+var findTab = (windows, win, idx, url, used = new Set()) => {
+  let best = null, dist = Infinity;
+  (windows || []).forEach((w, wi) => w.tabs.forEach((t, ti) => {
+    const d = Math.abs(wi - win) * 1e5 + Math.abs(ti - idx);
+    if (t.url === url && d < dist && !used.has(`${wi}:${ti}`)) { dist = d; best = { win: wi, idx: ti }; }
+  }));
+  if (best) used.add(`${best.win}:${best.idx}`);
+  return best;
+};
 
 // Workflows that are open in a browser window right now.
 function openWorkflowIds({ activeWorkflowId = null, openWindows = {} }) {

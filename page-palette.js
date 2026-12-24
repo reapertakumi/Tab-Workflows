@@ -54,7 +54,21 @@
     root.append(style, stage);
     for (const t of ["keydown", "keyup", "keypress", "input"]) host.addEventListener(t, stopKeys);
     document.documentElement.append(host);
-    openPalette({ style: settings.paletteStyle, mount: stage, send, actions: actions(), openWorkflow, onClose: onPaletteClosed });
+    new MutationObserver(fillIcons).observe(stage, { childList: true, subtree: true });
+    openPalette({ style: settings.paletteStyle, mount: stage, pageIcons: true, send, actions: actions(), openWorkflow, onClose: onPaletteClosed });
+  }
+
+  // Site icons come from the background as data: a page can't load them itself, or any website could ask the
+  // extension which sites you have icons of.
+  const icons = new Map();       // link -> promise of its icon ("" = none)
+  function fillIcons() {
+    if (!stage) return;
+    for (const img of stage.querySelectorAll("img[data-fav]")) {
+      const url = decodeURIComponent(img.dataset.fav);
+      img.removeAttribute("data-fav");
+      if (!icons.has(url)) icons.set(url, send("siteIcon", { url }).then(r => (r.ok && r.result) || ""));
+      icons.get(url).then(src => { img.src = src || "data:,"; });      // no icon: "error" puts the globe there
+    }
   }
 
   function close() {
@@ -165,7 +179,10 @@
           const v = await ask({ title: `Save before opening “${wf.name}”?`, text: notice.text + " Save them first?",
             buttons: [{ label: "Open without saving", value: "skip", kind: "danger" }, { label: "Save & open", value: "save", kind: "primary" }] });
           if (!v) return;
-          if (v === "save") await send("saveIntoWorkflow", { id: notice.saveId });
+          if (v === "save") {
+            const r = await send("saveIntoWorkflow", { id: notice.saveId });
+            if (!r.ok || !r.result) return toast(`Couldn’t save, so “${wf.name}” wasn’t opened`, 2400);
+          }
         } else {
           const v = await ask({ title: `Open “${wf.name}”?`, text: notice.text,
             buttons: [{ label: notice.risky ? "Open anyway" : "Open", value: "open", kind: notice.risky ? "primary danger" : "primary" }] });

@@ -65,7 +65,7 @@ async function regroup(placed, sw, windowId) {
 async function onGroupRemoved(group) {
   if (switching) return;
   const key = "g" + group.id;
-  const { workflows = {}, looseTabs = [] } = await chrome.storage.local.get(["workflows", "looseTabs"]);
+  const { workflows = {} } = await chrome.storage.local.get("workflows");
   let found = null;
   for (const wf of Object.values(workflows)) {
     for (const w of wf.windows || []) {
@@ -74,7 +74,7 @@ async function onGroupRemoved(group) {
     if (found) break;
   }
   if (!found || !found.tabs.length) return;
-  const before = JSON.parse(JSON.stringify({ workflows, looseTabs }));
+  const before = JSON.parse(JSON.stringify(found.wf));
   // Was the group closed, or were its tabs just ungrouped / was the whole window closed?
   await new Promise(r => setTimeout(r, 350));
   if (switching) return;
@@ -84,9 +84,8 @@ async function onGroupRemoved(group) {
   if (found.tabs.filter(t => open.has(t.url)).length >= Math.ceil(found.tabs.length / 2)) return;  // only ungrouped
   const label = `Close group “${found.g.title || "Unnamed group"}” (${found.tabs.length} tab${found.tabs.length === 1 ? "" : "s"}) in “${found.wf.name}”`;
   await enqueue(async () => {
-    const { history = [] } = await chrome.storage.local.get("history");
-    history.unshift({ at: Date.now(), label, tabs: histTabs(found.tabs), workflows: before.workflows, looseTabs: before.looseTabs });
-    await chrome.storage.local.set({ history: history.slice(0, await historyMax()) });
+    const after = { ...before, windows: before.windows.map(w => ({ ...w, tabs: w.tabs.filter(t => t.group !== key) })).filter(w => w.tabs.length) };
+    await addHistory({ at: Date.now(), label, tabs: histTabs(found.tabs), before: { [before.id]: before }, after: { [before.id]: after } });
   });
 }
 
@@ -146,7 +145,7 @@ async function undoLabel(type, p) {
     case "clearWorkflow": { const t = tabsOf(workflows[p.id]); return entry(`Removed all ${k(t.length, "tab")} from ${n(p.id)}`, t); }
     case "dedupeWorkflow": {
       const seen = new Set(), dup = [];
-      for (const t of tabsOf(workflows[p.id])) { const key = (t.url || "").replace(/#.*$/, ""); if (seen.has(key)) dup.push(t); else seen.add(key); }
+      for (const t of tabsOf(workflows[p.id])) { const key = dupKey(t.url || ""); if (key && seen.has(key)) dup.push(t); else seen.add(key); }
       return entry(dup.length ? `Removed ${k(dup.length, "duplicate")} from ${n(p.id)}` : `Removed duplicates in ${n(p.id)}`, dup);
     }
     case "sortWorkflow": return `Sorted ${n(p.id)} by ${p.by === "site" ? "site" : "title"}`;
@@ -196,34 +195,146 @@ async function undoLabel(type, p) {
     case "addDivider": return `Added the divider “${p.text || "—"}” to ${n(p.id)}`;
     case "editDivider": return `Edited a divider in ${n(p.id)}` + (p.text ? ` (now “${p.text}”)` : "");
     case "removeLabel": return `Removed a divider from ${n(p.id)}`;
-    case "restoreWorkflowCopy": return `Restored a backup copy of ${n(p.id)}`;
+    case "restoreWorkflowCopy": return `Went back to an earlier version of ${n(p.id)}`;
     default: return "Change";
   }
 }
 
-// `entry`: the label, or { label, tabs } from undoLabel.
-let changeAt = 0;     // the History entry of the change being made now, so what it deletes can be restored from there
-async function pushHistory(entry) {
-  const { label, tabs = null } = typeof entry === "string" ? { label: entry } : entry;
-  const { workflows = {}, looseTabs = [], history = [] } = await chrome.storage.local.get(["workflows", "looseTabs", "history"]);
-  const at = Date.now();
-  history.unshift({ at, label, ...(tabs && tabs.length ? { tabs } : {}), workflows, looseTabs });
+// history: [{ at, label, tabs?, before, after, active?, windows?, pin? }], newest first.
+// before / after: { [workflowId]: workflow } – only the workflows this change touched, so undoing it leaves all the
+// others alone. Missing in `before`: the change made it. Missing in `after`: the change deleted it.
+// (Entries from version 1.0.8 and older have every workflow as it was, in `workflows` and `looseTabs`.)
+let changeAt = 0;     // the History entry of the change being made now, so what it deletes can be found in the trash
+let pinnedNow = null; // { id, url }: the change being made turned this tab of workflow `id` into a shared pinned tab
+async function addHistory(entry) {
+  const { history = [] } = await chrome.storage.local.get("history");
+  history.unshift(entry);
   await chrome.storage.local.set({ history: history.slice(0, await historyMax()) });
-  return at;
+}
+const sameWorkflow = (a, b) => scCanon({ ...a, savedAt: 0 }) === scCanon({ ...b, savedAt: 0 });
+
+// Make a change and write down what it changed. `entry`: the label, or { label, tabs } from undoLabel.
+async function withHistory(entry, change) {
+  const { label, tabs = null } = typeof entry === "string" ? { label: entry } : entry;
+  const [{ workflows: old, activeWorkflowId: oldActive }, oldMap] = await Promise.all([loadState(), getOpenWindows()]);
+  const at = changeAt = Date.now();
+  pinnedNow = null;
+  try { return await change(); }
+  finally {
+    changeAt = 0;
+    const { workflows: now, activeWorkflowId } = await loadState();
+    const before = {}, after = {};
+    for (const id of new Set([...Object.keys(old), ...Object.keys(now)])) {
+      if (old[id] && now[id] && sameWorkflow(old[id], now[id])) continue;
+      if (old[id]) before[id] = old[id];
+      if (now[id]) after[id] = now[id];
+    }
+    if (Object.keys(before).length || Object.keys(after).length) {        // nothing changed: nothing to undo
+      const deleted = id => before[id] && !after[id];
+      const windows = Object.fromEntries(Object.entries(oldMap).filter(([, id]) => deleted(id)));
+      await addHistory({ at, label, ...(tabs && tabs.length ? { tabs } : {}), before, after,
+        ...(pinnedNow ? { pin: pinnedNow } : {}),
+        ...(oldActive && !activeWorkflowId && deleted(oldActive) ? { active: oldActive } : {}),
+        ...(Object.keys(windows).length ? { windows } : {}) });
+    }
+  }
 }
 
-// Put workflows back to an earlier state; open (live) workflows get their real tabs fixed up too.
-async function restoreState(workflows, looseTabs) {
-  const { tombstones = {} } = await chrome.storage.local.get("tombstones");
-  let tombChanged = false;
-  for (const id of Object.keys(workflows)) {
-    if (tombstones[id]) { delete tombstones[id]; workflows[id] = { ...workflows[id], savedAt: Date.now() }; tombChanged = true; }
+// An entry from an older version: work out which workflows it was about.
+function upgradeEntry(history, i, now) {
+  const h = history[i];
+  if (h.before) return h;
+  const asState = e => ({ ...e.workflows, [LOOSE]: { id: LOOSE, name: "Unsorted tabs", autosave: false, windows: [{ tabs: e.looseTabs || [], activeIndex: 0 }] } });
+  const newer = history.slice(0, i).reverse().find(x => x.workflows);
+  const a = asState(h), b = newer ? asState(newer) : now;
+  let ids = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(id => !(a[id] && b[id] && sameWorkflow(a[id], b[id])));
+  const named = ids.filter(id => h.label.includes(`“${(a[id] || b[id]).name}”`));
+  if (named.length) ids = named;
+  const pick = x => Object.fromEntries(ids.filter(id => x[id]).map(id => [id, x[id]]));
+  return { at: h.at, label: h.label, before: pick(a), after: pick(b) };
+}
+
+// Take one change (before → after) back out of a workflow as it is now, keeping what happened to it since.
+function revertWorkflow(now, before, after) {
+  if (!now) return JSON.parse(JSON.stringify(before));       // deleted: it comes back as it was
+  if (!after) return now;                                    // deleted, but it's back already
+  const out = { ...now };
+  for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (k === "windows" || k === "savedAt" || scCanon(before[k]) === scCanon(after[k])) continue;
+    if (before[k] === undefined) delete out[k]; else out[k] = before[k];
   }
-  if (tombChanged) await chrome.storage.local.set({ tombstones });
+  const shape = tabShape(after.windows);
+  if (tabShape(before.windows) !== shape)
+    out.windows = JSON.parse(JSON.stringify(tabShape(now.windows) === shape ? before.windows : revertTabs(now.windows, before.windows, after.windows)));
+  return out;
+}
+
+function revertTabs(nowWindows, before, after) {
+  const now = JSON.parse(JSON.stringify(nowWindows || []));
+  const flat = ws => (ws || []).flatMap((w, wi) => w.tabs.map((t, ti) => ({ t, wi, ti, w })));
+  const b = flat(before), a = flat(after);
+  const minus = (x, y) => { const rest = y.map(e => e.t.url); return x.filter(e => { const i = rest.indexOf(e.t.url); if (i < 0) return true; rest.splice(i, 1); return false; }); };
+  const added = minus(a, b), removed = minus(b, a);
+  for (const e of added.reverse()) {                          // tabs the change added go
+    const at = findTab(now, e.wi, e.ti, e.t.url);
+    if (at) now[at.win].tabs.splice(at.idx, 1);
+  }
+  for (const { t, wi, ti, w } of removed) {                   // tabs it removed come back, behind the tab they were next to
+    if (!now.length) now.push({ tabs: [], activeIndex: 0 });
+    let at = null;
+    for (let i = ti - 1; i >= 0 && !at; i--) at = findTab(now, wi, i, w.tabs[i].url);
+    const win = at ? at.win : Math.min(wi, now.length - 1), dst = now[win], tab = { ...t };
+    const g = t.group && w.groups && w.groups[t.group];
+    delete tab.group;
+    if (g) {
+      dst.groups = dst.groups || {};
+      const same = Object.keys(dst.groups).find(k => dst.groups[k].title === g.title && dst.groups[k].color === g.color);
+      tab.group = same || "u" + t.group;
+      if (!same) dst.groups[tab.group] = g;
+    }
+    const pins = dst.tabs.filter(x => x.pinned).length, want = at ? at.idx + 1 : Math.min(ti, dst.tabs.length);
+    dst.tabs.splice(t.pinned ? Math.min(want, pins) : Math.max(want, pins), 0, tab);
+  }
+  for (const e of b) {                                        // renamed, pinned or labelled tabs
+    const was = a.find(x => x.t.url === e.t.url), at = was && findTab(now, e.wi, e.ti, e.t.url);
+    if (!at) continue;
+    for (const k of ["name", "pinned", "section"]) if (scCanon(e.t[k]) !== scCanon(was.t[k])) {
+      const t = now[at.win].tabs[at.idx];
+      if (e.t[k] === undefined) delete t[k]; else t[k] = e.t[k];
+    }
+  }
+  if (!added.length && !removed.length) {                     // only the order changed
+    const place = new Map(b.map((e, i) => [e.t.url, i]));
+    for (const w of now) {
+      let last = -1;
+      w.tabs = w.tabs.map(t => [t, (last = place.has(t.url) ? place.get(t.url) : last + 1e-3)]).sort((x, y) => x[1] - y[1]).map(x => x[0]);
+    }
+  }
+  for (const w of now) w.tabs.sort((x, y) => !!y.pinned - !!x.pinned);
+  const out = now.filter(w => w.tabs.length);
+  out.forEach(fixActive);
+  return out;
+}
+
+// Replace every workflow (backups, "Replace" from sync); open (live) workflows get their real tabs fixed up too.
+async function restoreState(workflows, looseTabs) {
+  const { workflows: old = {}, tombstones = {}, activeWorkflowId = null } = await chrome.storage.local.get(["workflows", "tombstones", "activeWorkflowId"]);
+  const now = Date.now();
+  // What changes here is the newest version, so the next sync doesn't bring the old one back.
+  for (const id of Object.keys(workflows)) {
+    delete tombstones[id];
+    if (!old[id] || !sameWorkflow(old[id], workflows[id])) workflows[id] = { ...workflows[id], savedAt: now };
+  }
+  const map = await getOpenWindows();
+  for (const id of Object.keys(old)) if (!workflows[id]) {
+    tombstones[id] = now;
+    for (const k of Object.keys(map)) if (map[k] === id) map[k] = NO_WF;
+  }
   const live = [];
   for (const id of Object.keys(workflows)) if (await liveLayoutFor(id)) live.push(id);
-  await chrome.storage.local.set({ workflows, looseTabs: looseTabs || [] });
-  for (const id of live) if (workflows[id]) await syncLiveTo(id, workflows[id].windows || []);
+  await chrome.storage.local.set({ workflows, looseTabs: looseTabs || [], tombstones, openWindows: map,
+    ...(activeWorkflowId && !workflows[activeWorkflowId] ? { activeWorkflowId: null } : {}) });
+  for (const id of live) await syncLiveTo(id, workflows[id].windows || []);
 }
 
 // Make an open workflow's real tabs match `savedWindows`: reopen missing ones, close extra ones, fix the order.
@@ -232,6 +343,7 @@ async function syncLiveTo(id, savedWindows) {
   if (!layout) return;
   pauseAutosave();
   try {
+    const pinsCount = !keepPins() || noPinsWf((await loadState()).workflows[id]);     // are pinned tabs part of it?
     for (let wi = 0; wi < savedWindows.length; wi++) {
       const sw = savedWindows[wi];
       const lw = layout[wi];
@@ -250,10 +362,16 @@ async function syncLiveTo(id, savedWindows) {
         if (nt) ids.push(nt.id);
         placed.push(nt);
       }
+      if (pinsCount) for (let i = 0; i < placed.length; i++) {
+        if (placed[i] && !!placed[i].pinned !== !!sw.tabs[i].pinned) await chrome.tabs.update(placed[i].id, { pinned: !!sw.tabs[i].pinned }).catch(() => {});
+      }
       if (ids.length) await chrome.tabs.move(ids, { windowId: lw.windowId, index: 0 }).catch(() => {});
       if (pool.length) await closeLiveTabs(pool.map(t => t.id), layout);
       await regroup(placed, sw, lw.windowId);              // tab groups come back as groups
     }
+    // Windows it no longer has.
+    const extra = layout.slice(savedWindows.length).flatMap(w => w.tabs.map(t => t.id));
+    if (extra.length) await closeLiveTabs(extra, layout);
   } finally {
     resumeAutosave();
     setTimeout(() => enqueue(saveNow), 800);
@@ -264,16 +382,49 @@ async function undo() {
   return undoTo({ index: 0 });
 }
 
-// Go back to how things were before history entry `index` (newer entries are dropped).
-async function undoTo({ index = 0 }) {
-  const { history = [] } = await chrome.storage.local.get("history");
-  const h = history[index];
-  if (!h) return null;
-  await restoreState(h.workflows, h.looseTabs);
-  // A workflow that's back no longer belongs in the trash.
-  const { trash = [] } = await chrome.storage.local.get("trash");
-  const keepTrash = trash.filter(e => !(e.kind === "workflow" && h.workflows[e.workflow.id]));
-  await chrome.storage.local.set({ history: history.slice(index + 1), trash: keepTrash });
+// Undo one change (`at` or `index`), whichever it is: everything done before or after it stays.
+async function undoTo({ index = 0, at = 0 }) {
+  await saveNow();
+  const { history = [], trash = [], tombstones = {} } = await chrome.storage.local.get(["history", "trash", "tombstones"]);
+  const i = at ? history.findIndex(x => x.at === at) : index;
+  if (!history[i]) return null;
+  const { workflows, activeWorkflowId } = await loadState();
+  const h = upgradeEntry(history, i, workflows);
+  const map = await getOpenWindows();
+  const now = Date.now(), live = [], left = [];
+  let keepTrash = trash.filter(e => e.change !== h.at);        // back again, so no longer in the trash
+  const update = { workflows, tombstones, openWindows: map };
+  for (const id of new Set([...Object.keys(h.before), ...Object.keys(h.after)])) {
+    const cur = workflows[id];
+    if (!h.before[id]) {                                       // the change made this workflow
+      if (!cur) continue;
+      if (tabCount(cur)) left.push({ id: newId() + left.length, at: now, kind: "workflow", workflow: cur });
+      delete workflows[id];
+      tombstones[id] = now;
+      for (const k of Object.keys(map)) if (map[k] === id) map[k] = NO_WF;
+      if (activeWorkflowId === id) update.activeWorkflowId = null;
+      continue;
+    }
+    const next = revertWorkflow(cur, h.before[id], h.after[id]);
+    if (cur && tabShape(cur.windows) !== tabShape(next.windows) && await liveLayoutFor(id)) live.push(id);
+    workflows[id] = { ...next, savedAt: now };                 // the newest version, also for the other browsers
+    delete tombstones[id];
+    keepTrash = keepTrash.filter(e => !(e.kind === "workflow" && e.workflow.id === id));
+  }
+  // A deleted workflow whose tabs are all still open is open again.
+  const wins = await readWindows();
+  const allOpen = (id, ws) => { const urls = new Set(ws.flatMap(w => w.tabs.map(t => t.url))); return ws.length && tabsOf(workflows[id]).every(t => urls.has(t.url)); };
+  for (const id of new Set(Object.values(h.windows || {}))) {
+    const mine = wins.filter(w => (h.windows || {})[w.windowId] === id && map[w.windowId] === NO_WF);
+    if (workflows[id] && allOpen(id, mine)) for (const w of mine) map[w.windowId] = id;
+  }
+  if (h.active && !activeWorkflowId && workflows[h.active]
+    && allOpen(h.active, wins.filter(w => settings.switchMode === "windows" ? map[w.windowId] === h.active : true))) update.activeWorkflowId = h.active;
+  await persist(update);
+  await chrome.storage.local.set({ history: history.filter((_, k) => k !== i), trash: [...left, ...keepTrash].slice(0, TRASH_MAX) });
+  // Pinning made it a shared pinned tab: it's a normal tab of the workflow again.
+  if (h.pin) { if (live.includes(h.pin.id)) await unpinShared({ url: h.pin.url }); else await closeShared({ url: h.pin.url }); }
+  for (const id of live) await syncLiveTo(id, workflows[id].windows || []);
   return h.label;
 }
 
@@ -404,8 +555,19 @@ async function restoreBackup({ id }) {
 }
 async function restoreBackupData(data) {
   const workflows = {};
-  for (const wf of (data && data.workflows) || []) workflows[wf.id || newId()] = wf;
-  await restoreState(workflows, (data && data.looseTabs) || []);
+  const list = data && data.workflows;
+  let n = 0;
+  for (const wf of Array.isArray(list) ? list : []) {
+    if (!wf || typeof wf !== "object") continue;
+    // An exported file has no ids.
+    const id = /^[a-z0-9]{1,64}$/i.test(wf.id || "") && !workflows[wf.id] ? wf.id : newId() + n;
+    workflows[id] = { ...cleanWorkflow(wf), id, createdAt: Number(wf.createdAt) || Date.now() + n, savedAt: Number(wf.savedAt) || Date.now(),
+      ...(typeof wf.order === "number" ? { order: wf.order } : {}) };
+    n++;
+  }
+  if (!n) throw new Error("There are no workflows in that backup.");
+  const loose = data.looseTabs;
+  await restoreState(workflows, (Array.isArray(loose) ? loose : []).filter(t => t && t.url).map(cleanTab));
   return Object.keys(workflows).length;
 }
 
@@ -663,6 +825,7 @@ async function syncNow() {
     }
     const status = { ok: true, at, size: b64.length };
     await chrome.storage.local.set({ syncStatus: status });
+    await setLooseBase({ tabs: looseTabs });
     return status;
   } catch (e) {
     const status = { ok: false, at, size: b64.length, error: "Chrome refused the sync: " + (e && e.message || e) };
@@ -695,8 +858,9 @@ async function syncPull({ mode = "merge" }) {
   const meta = (await chrome.storage.sync.get("sync_meta")).sync_meta;
   if (!meta) throw new Error("Nothing has been synced yet");
   const remote = await readChromeSyncCopy(meta);
-  await pushHistory(mode === "replace" ? "Replace with synced workflows" : "Merge synced workflows");
-
+  return withHistory(mode === "replace" ? "Replace with synced workflows" : "Merge synced workflows", () => pullCopy(remote, mode));
+}
+async function pullCopy(remote, mode) {
   const { workflows: localAll } = await loadState();
   const local = { ...localAll };
   const localLoose = (local[LOOSE] && local[LOOSE].windows[0].tabs) || [];
@@ -719,7 +883,8 @@ async function syncPull({ mode = "merge" }) {
 }
 
 // Push changes to sync about a minute after they happen (Chrome limits how often sync may be written).
-chrome.storage.onChanged.addListener((ch, area) => {
+chrome.storage.onChanged.addListener(async (ch, area) => {
+  await settingsReady;
   if (area !== "local" || !(ch.workflows || ch.looseTabs || ch.pinnedTabs || (ch.layoutAt && !ch.layoutRemote && settings.syncLayout))) return;
   if (settings.syncMethod === "chrome") chrome.alarms.create("sync-push", { delayInMinutes: 1 });
 });
@@ -830,7 +995,7 @@ async function addLayout(payload) {
   const { layoutAt = 0, canvas = null, collapsed = [] } = await chrome.storage.local.get(["layoutAt", "canvas", "collapsed"]);
   const s = await getSettings();
   if (s.syncLayout && layoutAt && (!lastRemoteLayout || layoutAt > lastRemoteLayout.at)) {
-    payload.layout = { at: layoutAt, pos: (canvas && canvas.pos) || {}, collapsed, boardWidth: s.boardWidth };
+    payload.layout = { at: layoutAt, pos: (canvas && canvas.pos) || {}, styles: (canvas && canvas.styles) || {}, collapsed, boardWidth: s.boardWidth };
   } else if (lastRemoteLayout) payload.layout = lastRemoteLayout;
 }
 
@@ -844,7 +1009,10 @@ async function mergeRemoteLayout(remote) {
   const mine = canvas || { x: 0, y: 0, zoom: 1 };
   syncApplying = true;
   try {
-    await chrome.storage.local.set({ canvas: { ...mine, pos: { ...(mine.pos || {}), ...r.pos } },   // your pan and zoom stay
+    // Folders and Sites have their own places (missing in a copy from an older version).
+    const styles = { ...(mine.styles || {}) };
+    for (const [k, pos] of Object.entries(r.styles || {})) styles[k] = { ...(styles[k] || {}), ...pos };
+    await chrome.storage.local.set({ canvas: { ...mine, styles, pos: { ...(mine.pos || {}), ...r.pos } },   // your pan and zoom stay
       collapsed: r.collapsed || [], settings: { ...s, boardWidth: r.boardWidth || s.boardWidth }, layoutAt: r.at, layoutRemote: r.at });
   } finally { setTimeout(() => { syncApplying = false; }, 200); }
 }
@@ -876,6 +1044,22 @@ function tabShape(windows) {
   })));
 }
 
+// Unsorted tabs have no ids or dates. To tell "deleted here" from "added there", remember which ones the synced copy
+// had last time: looseBase = { key, urls }. Another place or passphrase starts over (then both sides are combined).
+async function looseBaseKey() {
+  return (await getSettings()).syncMethod + ":" + ((await getSyncConfig()).syncId || "");
+}
+async function setLooseBase({ tabs = [] }) {
+  await chrome.storage.local.set({ looseBase: { key: await looseBaseKey(), urls: [...new Set(tabs.map(t => t.url))] } });
+}
+async function mergeLoose(mine, theirs) {
+  const { looseBase } = await chrome.storage.local.get("looseBase");
+  const base = new Set(looseBase && looseBase.key === await looseBaseKey() ? looseBase.urls : []);
+  const has = (list, t) => list.some(x => x.url === t.url);
+  await setLooseBase({ tabs: theirs });
+  return [...mine.filter(t => has(theirs, t) || !base.has(t.url)), ...theirs.filter(t => !has(mine, t) && !base.has(t.url))];
+}
+
 // Merge the synced copy into this browser and return what should be synced back.
 // A workflow that's open here and was changed more recently in another browser gets its real tabs
 // updated (tabs closed, opened, moved), so the change isn't undone by this browser's next autosave.
@@ -900,10 +1084,10 @@ async function mergeRemote(remote) {
       if (l && pick === r && tabShape(l.windows) !== tabShape(r.windows) && (await liveLayoutFor(id))) applyLive.push(id);
       merged[id] = pick;
     }
-    const loose = [...looseTabs, ...(remote.looseTabs || []).filter(t => !looseTabs.some(x => x.url === t.url))];
+    const loose = await mergeLoose(looseTabs, remote.looseTabs || []);
     const update = {};
     if (scCanon(merged) !== scCanon(workflows)) update.workflows = merged;
-    if (loose.length !== looseTabs.length) update.looseTabs = loose;
+    if (scCanon(loose) !== scCanon(looseTabs)) update.looseTabs = loose;
     if (scCanon(tomb) !== scCanon(tombstones)) update.tombstones = tomb;
     if (activeWorkflowId && !merged[activeWorkflowId]) update.activeWorkflowId = null;
     if (Object.keys(update).length) {
@@ -1060,6 +1244,7 @@ async function multiSyncNow({ force = false, passphrase = "" } = {}) {
     let uploaded = false;
     if (force || !remote || !sameSyncContent(remote, payload)) {
       await provider.put(cfg, await sealSyncStored(payload, cfg));
+      await setLooseBase({ tabs: payload.looseTabs });
       uploaded = true;
     }
     return setMultiSyncStatus({ ok: true, method, uploaded, workflows: Object.keys(payload.workflows || {}).length,
@@ -1079,8 +1264,9 @@ async function syncMergeRemote({ remote = null } = {}) {
 }
 
 // Sync shortly after changes (`syncDelay`), and every `syncInterval` minutes.
-chrome.storage.onChanged.addListener((ch, area) => {
+chrome.storage.onChanged.addListener(async (ch, area) => {
   if (area !== "local" || syncApplying) return;
+  await settingsReady;
   if (!(ch.workflows || ch.looseTabs || ch.tombstones || ch.pinnedTabs || (ch.layoutAt && settings.syncLayout) || (ch.settingsAt && settings.syncSettings))) return;
   if (AUTO_SYNC_METHODS.includes(settings.syncMethod)) {
     chrome.alarms.create("msync-soon", { delayInMinutes: Math.max(0.5, Number(settings.syncDelay) || DEFAULT_SETTINGS.syncDelay) });
@@ -1133,7 +1319,8 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   }
 });
 // Leaving a divider puts it back to sleep.
-chrome.tabs.onActivated.addListener(({ windowId }) => {
+chrome.tabs.onActivated.addListener(async ({ windowId }) => {
+  await settingsReady;
   if (settings.dividerSleep === false) return;
   chrome.tabs.query({ windowId, discarded: false }).then(tabs => tabs.forEach(sleepDivider), () => {});
 });
@@ -1190,7 +1377,7 @@ async function editDivider({ id, win, idx, text = "", color = "grey", kind = "ta
     return;
   }
   const layout = await liveLayoutFor(id);
-  const live = layout && layout[win] ? layout[win].tabs[idx] : null;
+  const live = liveAt(layout, win, idx, t);
   t.url = dividerUrl(text, color, dividerInfo(t.url).icon);   // keep the icon picked on the tab
   t.title = dividerTitle(text);
   workflows[id].savedAt = Date.now();
@@ -1257,6 +1444,15 @@ async function pagePaletteCss() {
   return pagePaletteCssText;
 }
 
+// The icon of a website as a data: link, for the palette on a page (see fillIcons in page-palette.js).
+async function siteIcon({ url }) {
+  if (!/^https?:/i.test(url || "")) return "";
+  const r = await fetch(chrome.runtime.getURL("/_favicon/?pageUrl=" + encodeURIComponent(url) + "&size=32"));
+  if (!r.ok) return "";
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  return `data:${r.headers.get("content-type") || "image/png"};base64,${btoa(String.fromCharCode(...bytes))}`;
+}
+
 async function openPagePalette(tab) {
   if (!tab || tab.id === undefined || tab.id < 0) [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!tab) return managerAction({ action: "palette" });
@@ -1282,12 +1478,25 @@ async function managerAction({ action = "", view = "" } = {}) {
   return true;
 }
 
-// ======================= Backup copies of each workflow =======================
-// Every workflow keeps its last 3 earlier versions (in this browser only, not synced).
-// A copy is taken when the tabs change and the newest copy is at least 30 minutes old –
-// or right away when a change removes half of the tabs or more.
-const WF_COPIES = 3;
-const WF_COPY_GAP = 30 * 60e3;
+// ======================= Earlier versions of each workflow (⋯ → History) =======================
+// In this browser only, not synced. wfCopies: { [workflowId]: [{ at, takenAt, name, icon, windows }] }, newest first;
+// takenAt = when these tabs were changed into something else. One is kept when the tabs change and the newest is at
+// least 10 minutes old, or right away when a tab goes that no earlier version has.
+const WF_COPY_GAP = 10 * 60e3;
+// The last 24 hours: up to 30. Before that: 3 a day, for 30 days. The newest 3 always stay.
+function trimCopies(list) {
+  const perDay = {};
+  return list.filter((c, i) => {
+    const t = c.takenAt || c.at || 0, age = Date.now() - t;
+    if (i < 3) return true;
+    if (age < 864e5) return i < 30;
+    const d = new Date(t).toDateString();
+    return age < 30 * 864e5 && (perDay[d] = (perDay[d] || 0) + 1) <= 3;
+  });
+}
+const copyOf = wf => ({ at: wf.savedAt || Date.now(), takenAt: Date.now(), name: wf.name, icon: wf.icon,
+  // Site icons come from the browser, so they aren't stored again in every version.
+  windows: (wf.windows || []).map(w => ({ ...w, tabs: w.tabs.map(t => (/^https?:/i.test(t.url) ? { ...t, favIconUrl: "" } : t)) })) });
 // A profile switch swaps all workflows at once: nothing was removed, so no copies.
 const switchedProfile = ch => !!ch.profiles && ((ch.profiles.oldValue || {}).active || "default") !== ((ch.profiles.newValue || {}).active || "default");
 let copiesQueue = Promise.resolve();
@@ -1309,11 +1518,12 @@ async function keepWorkflowCopies(before, after) {
     const list = wfCopies[id] || [];
     const newest = list[0];
     if (newest && tabShape(newest.windows) === tabShape(old.windows)) continue;
-    const bigDrop = !now || (tabCount(old) >= 4 && tabCount(now) <= tabCount(old) / 2);
-    if (newest && Date.now() - newest.at < WF_COPY_GAP && !bigDrop) continue;
-    list.unshift({ at: old.savedAt || Date.now(), takenAt: Date.now(), name: old.name, icon: old.icon,
-                   windows: JSON.parse(JSON.stringify(old.windows || [])) });
-    wfCopies[id] = list.slice(0, WF_COPIES);
+    const urls = x => new Set(tabsOf(x).map(t => t.url));
+    const has = urls(now), kept = urls(newest);
+    const lost = tabCount(now) < tabCount(old) && [...urls(old)].some(u => !has.has(u) && !kept.has(u));
+    if (newest && Date.now() - (newest.takenAt || newest.at) < WF_COPY_GAP && !lost) continue;
+    list.unshift(copyOf(old));
+    wfCopies[id] = trimCopies(list);
     changed = true;
   }
   // Forget copies of workflows that are gone for more than 30 days.
@@ -1323,21 +1533,17 @@ async function keepWorkflowCopies(before, after) {
   if (changed) await chrome.storage.local.set({ wfCopies });
 }
 
-// Put a workflow's tabs back to one of its backup copies (the current tabs become a copy themselves).
-async function restoreWorkflowCopy({ id, index = 0 }) {
+// Put a workflow's tabs back to an earlier version (`takenAt` says which). The tabs it has now become a version themselves.
+async function restoreWorkflowCopy({ id, takenAt }) {
   const { wfCopies = {} } = await chrome.storage.local.get("wfCopies");
-  const copy = (wfCopies[id] || [])[index];
+  const copy = (wfCopies[id] || []).find(c => (c.takenAt || c.at) === takenAt);
   const { workflows } = await loadState();
-  if (!copy || !workflows[id]) throw new Error("Backup copy not found");
+  if (!copy || !workflows[id]) throw new Error("That version isn’t there any more.");
   const windows = JSON.parse(JSON.stringify(copy.windows || []));
   localizeDividers(windows);
-  // The version being replaced is always kept as a copy, even if one was taken a moment ago.
   const cur = workflows[id];
-  if (tabCount(cur)) {
-    const list = (wfCopies[id] || []).filter((_, i) => i !== index);
-    list.unshift({ at: cur.savedAt || Date.now(), takenAt: Date.now(), name: cur.name, icon: cur.icon,
-                   windows: JSON.parse(JSON.stringify(cur.windows || [])) });
-    wfCopies[id] = list.slice(0, WF_COPIES);
+  if (tabCount(cur) && tabShape(cur.windows) !== tabShape(wfCopies[id][0].windows)) {
+    wfCopies[id] = trimCopies([copyOf(cur), ...wfCopies[id]]);
     await chrome.storage.local.set({ wfCopies });
   }
   cur.windows = windows;

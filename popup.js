@@ -2,14 +2,12 @@ const ICON_NAMES = Object.keys(ICON_PATHS);
 const $ = id => document.getElementById(id);
 
 const els = {
-  logo: $("logo"), status: $("status"), newBtn: $("newBtn"), saveBtn: $("saveBtn"), dividerBtn: $("dividerBtn"),
-  sheet: $("sheet"), list: $("list"), empty: $("empty"), count: $("count")
+  top: $("top"), logo: $("logo"), status: $("status"), sheet: $("sheet"), main: $("main"), foot: $("foot")
 };
 
 let state = { workflows: {}, activeWorkflowId: null, currentSession: null, openWindows: {} };
 let sheetMode = null;        // null | "save" | "edit" | "new2" (new workflow)
 let sheetData = {};          // form state for the open sheet
-const expanded = new Set();
 
 // ---------- helpers ----------
 function send(type, payload) {
@@ -36,6 +34,7 @@ function timeAgo(ts) {
 function el(tag, props = {}, children = []) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
+    if (v == null) continue;
     if (k === "html") n.innerHTML = v;
     else if (k === "on") for (const [ev, fn] of Object.entries(v)) n.addEventListener(ev, fn);
     else if (k in n) n[k] = v;
@@ -94,7 +93,9 @@ function nameField(data, placeholder, onEnter) {
 function openSheet(mode, data = {}) {
   sheetMode = mode;
   sheetData = data;
+  if (pendingConfirm || reordering) { pendingConfirm = null; reordering = null; render(); }
   renderSheet();
+  document.scrollingElement.scrollTop = 0;
 }
 function closeSheet() { sheetMode = null; sheetData = {}; renderSheet(); }
 
@@ -113,13 +114,19 @@ function sheetHead(title, text, step) {
 
 function busy(btn, label = "Working…") { btn.disabled = true; btn.textContent = label; }
 
+function sheetFailed(btn, label, res) {
+  btn.disabled = false;
+  btn.textContent = label;
+  const p = els.sheet.querySelector(".sheet-error") || btn.parentElement.insertAdjacentElement("beforebegin", el("p", { className: "sheet-error", role: "alert" }));
+  p.textContent = "That didn’t work: " + (res.error || "try again");
+}
+
 function renderSheet() {
   const s = els.sheet;
   s.innerHTML = "";
   s.classList.toggle("hidden", !sheetMode);
   if (!sheetMode) return;
 
-  const active = state.workflows[state.activeWorkflowId];
   const openTabs = state.currentSession ? countTabs(state.currentSession.windows) : 0;
 
   if (sheetMode === "save" || sheetMode === "edit") {
@@ -127,12 +134,15 @@ function renderSheet() {
     const submit = async () => {
       const name = (sheetData.name || "").trim();
       if (!name) return f.input.focus();
+      if (btn.disabled) return;
       busy(btn);
-      if (isEdit) await send("editWorkflow", { id: sheetData.id, name, icon: sheetData.icon, color: sheetData.color || "" });
+      let res;
+      if (isEdit) res = await send("editWorkflow", { id: sheetData.id, name, icon: sheetData.icon, color: sheetData.color || "" });
       else {
-        const res = await send("saveAsWorkflow", { name, icon: sheetData.icon });
+        res = await send("saveAsWorkflow", { name, icon: sheetData.icon });
         if (res.ok && res.result && sheetData.color) await send("editWorkflow", { id: res.result, color: sheetData.color });
       }
+      if (!res.ok) return sheetFailed(btn, isEdit ? "Save changes" : "Save workflow", res);
       closeSheet(); load();
     };
     const f = nameField(sheetData, "Workflow name", submit);
@@ -151,10 +161,12 @@ function renderSheet() {
     const create = async () => {
       const name = (sheetData.name || "").trim();
       if (!name) return f.input.focus();
+      if (btn.disabled) return;
       busy(btn, "Creating…");
       if (sheetData.saveOpenTabs) {
         // Save the open tabs as this workflow; the tabs stay where they are.
-        await send("saveAsWorkflow", { name, icon: sheetData.icon });
+        const res = await send("saveAsWorkflow", { name, icon: sheetData.icon });
+        if (!res.ok) return sheetFailed(btn, "Create workflow", res);
         closeSheet(); load();
         return;
       }
@@ -171,25 +183,24 @@ function renderSheet() {
 }
 
 // ---------- inline confirmations (kept across re-renders) ----------
-let pendingConfirm = null;   // { id, kind: "open" | "delete" }
+let pendingConfirm = null;   // { id, kind: "open" | "pins" | "delete", focused }
 
-// Manual save (autosave off): the save button turns into "Saved" for a moment. Kept here, not in the
-// button, because saving changes storage and the popup redraws right away.
-// It fades in and out (popup.css, 2 s); a redraw meanwhile continues the animation where it was.
-const SAVED_FLASH_MS = 2000;
-let savedFlash = null;       // { id, ok, text, at }
+// "Save current" / "Save now" turn into "Saved" for a moment. Kept here, not in the button,
+// because saving changes storage and the popup redraws right away.
+const SAVED_FLASH_MS = 1500;
+let savedFlash = null;       // { ok, text }
 let savedFlashTimer;
-async function saveManually(wf) {
-  const r = await send("saveIntoWorkflow", { id: wf.id });
+function flashSaved(r) {
   const ok = !!(r.ok && r.result);
-  savedFlash = { id: wf.id, ok, at: Date.now(), text: ok ? `Saved ${plural(r.result.tabs, "tab")} to “${r.result.name}”` : "" };
+  savedFlash = { ok, text: ok ? `Saved ${plural(r.result.tabs, "tab")} to “${r.result.name}”` : "There were no open tabs to save" };
   render();
   clearTimeout(savedFlashTimer);
-  savedFlashTimer = setTimeout(() => { savedFlash = null; savedFlashBack = wf.id; render(); savedFlashBack = null; }, SAVED_FLASH_MS);
+  savedFlashTimer = setTimeout(() => { savedFlash = null; render(); }, SAVED_FLASH_MS);
 }
-let savedFlashBack = null;   // the save button fades back in after the confirmation
+
 let settings = { ...DEFAULT_SETTINGS };
-onSettings(s => { settings = s; });
+try { settings = { ...settings, ...JSON.parse(localStorage.getItem(THEME_CACHE_KEY) || "{}") }; } catch (_) {}
+const popupStyle = () => (["tiles", "rail"].includes(settings.popupStyle) ? settings.popupStyle : "list");
 
 // Hand the switch to the background and close the popup right away;
 // the background finishes the switch on its own.
@@ -198,290 +209,452 @@ function sendAndClose(type, payload) {
   setTimeout(() => window.close(), 60);
 }
 
+const isOpenWf = wf => openWorkflowIds(state).has(wf.id);      // open in some window
+const isCurrent = wf => wf.id === state.activeWorkflowId;       // the one you're in
+
+// Open a workflow, or ask first when that's needed.
+function openWorkflow(wf) {
+  if (isCurrent(wf)) return;
+  if (!isOpenWf(wf)) {
+    const notice = switchNotice(state, settings, wf);
+    if (settings.confirmSwitch || notice.risky) return askInline(wf.id, "open");
+  }
+  openNow(wf);
+}
+function askInline(id, kind) { pendingConfirm = { id, kind }; reordering = null; render(); }
+
 // pinned: what to do with pinned tabs still saved in the workflow ("Keep pinned tabs open" is on).
-function openNow(wf, btn, pinned) {
-  const open = openWorkflowIds(state).has(wf.id);
-  if (!open && pinned === undefined && settings.keepPinnedTabs && pinnedTabsIn(wf).length) {
-    if (settings.pinnedOnOpen === "ask") { pendingConfirm = { id: wf.id, kind: "pins" }; render(); return; }
+function openNow(wf, pinned) {
+  if (!isOpenWf(wf) && pinned === undefined && settings.keepPinnedTabs && pinnedTabsIn(wf).length) {
+    if (settings.pinnedOnOpen === "ask") return askInline(wf.id, "pins");
     pinned = settings.pinnedOnOpen;
   }
-  if (btn) busy(btn, "Opening…");
   sendAndClose("openWorkflow", { id: wf.id, pinned });
 }
 
-function confirmBox(wf, kind) {
+function confirmBox(wf) {
+  const { kind, problem } = pendingConfirm;
   const cancel = () => { pendingConfirm = null; render(); };
+  const button = (text, cls, fn, title) => el("button", { className: "btn sm " + cls, textContent: text, title: title || "", on: { click: fn } });
   const box = (cls, text, buttons) => {
-    const node = el("div", { className: "confirm" + (cls ? " " + cls : ""), role: "alertdialog" }, [
-      el("p", { textContent: text }),
-      el("div", { className: "confirm-btns" }, [
-        el("button", { className: "btn sm ghost", textContent: "Cancel", on: { click: cancel } }),
-        ...buttons
-      ])
+    const node = el("div", { className: "confirm " + cls, role: "alertdialog", "aria-label": text }, [
+      el("p", { textContent: problem || text }),
+      el("div", { className: "confirm-btns" }, [button("Cancel", "ghost", cancel), ...buttons])
     ]);
-    node.addEventListener("keydown", e => { if (e.key === "Escape") cancel(); });
-    setTimeout(() => { const b = node.querySelector(".confirm-btns .btn:last-child"); b && b.focus(); }, 0);
+    node.addEventListener("keydown", e => { if (e.key === "Escape") { e.preventDefault(); cancel(); } });
+    // Only when the question appears: a redraw (autosave…) must not take the keyboard away from what you're typing.
+    if (!pendingConfirm.focused) {
+      pendingConfirm.focused = true;
+      setTimeout(() => { const b = node.querySelector(".btn:last-child"); if (b && node.isConnected) b.focus(); }, 0);
+    }
     return node;
   };
 
   if (kind === "delete") {
-    return box("danger", `Delete “${wf.name}”? Its ${plural(countTabs(wf.windows), "saved tab")} will be removed. Your open tabs aren’t affected.`, [
-      el("button", { className: "btn sm danger-fill", textContent: "Delete", on: { click: async () => {
-        pendingConfirm = null;
-        await send("deleteWorkflow", { id: wf.id });
+    return box("danger", `Delete “${wf.name}”? Its ${plural(countTabs(wf.windows), "saved tab")} go to the trash. Your open tabs aren’t affected.`, [
+      button("Delete", "danger-fill", async () => {
+        const r = await send("deleteWorkflow", { id: wf.id });
+        if (r.ok) pendingConfirm = null; else if (pendingConfirm) pendingConfirm.problem = "Couldn’t delete it: " + (r.error || "try again");
         load();
-      } } })
+      })
     ]);
   }
 
   if (kind === "pins") {
     const n = pinnedTabsIn(wf).length;
-    const pick = how => e => { pendingConfirm = null; openNow(wf, e.currentTarget, how); };
+    const pick = how => () => { pendingConfirm = null; openNow(wf, how); };
     return box("", `“${wf.name}” has ${plural(n, "pinned tab")} saved in it. Pinned tabs now stay open across workflows – pin them, open them as normal tabs of this workflow, or remove them from it?`, [
-      el("button", { className: "btn sm", textContent: "Remove", title: "Take them out of this workflow", on: { click: pick("remove") } }),
-      el("button", { className: "btn sm", textContent: "Normal tabs", title: "Open them unpinned, as part of this workflow", on: { click: pick("unpin") } }),
-      el("button", { className: "btn sm primary", textContent: "Pin", title: "Open them pinned; they stay open when you switch", on: { click: pick("pin") } })
+      button("Remove", "", pick("remove"), "Take them out of this workflow"),
+      button("Normal tabs", "", pick("unpin"), "Open them unpinned, as part of this workflow"),
+      button("Pin", "primary", pick("pin"), "Open them pinned; they stay open when you switch")
     ]);
   }
 
   const notice = switchNotice(state, settings, wf);
   const buttons = [];
-  if (notice.saveAsNew) {
-    buttons.push(el("button", { className: "btn sm", textContent: "Save first", on: { click: () => {
-      pendingConfirm = null; render(); openSheet("save", { name: "", icon: "folder" });
-    } } }));
-  }
+  if (notice.saveAsNew) buttons.push(button("Save first", "", () => openSheet("save", { name: "", icon: "folder" })));
   if (notice.saveId) {
-    buttons.push(el("button", { className: "btn sm", textContent: "Open anyway", on: { click: e => openNow(wf, e.currentTarget) } }));
-    buttons.push(el("button", { className: "btn sm primary", textContent: "Save & open", on: { click: async e => {
+    buttons.push(button("Open anyway", "", () => openNow(wf)));
+    buttons.push(button("Save & open", "primary", async e => {
       busy(e.currentTarget, "Saving…");
-      await send("saveIntoWorkflow", { id: notice.saveId });
-      openNow(wf, e.currentTarget);
-    } } }));
-  } else {
-    buttons.push(el("button", { className: "btn sm primary", textContent: notice.risky ? "Open anyway" : `Open “${wf.name}”`,
-      on: { click: e => openNow(wf, e.currentTarget) } }));
-  }
+      const r = await send("saveIntoWorkflow", { id: notice.saveId });
+      if (r.ok && r.result) return openNow(wf);
+      if (pendingConfirm) pendingConfirm.problem = `Couldn’t save your tabs, so “${wf.name}” wasn’t opened.`;
+      render();
+    }));
+  } else buttons.push(button(notice.risky ? "Open anyway" : "Open", "primary", () => openNow(wf)));
   return box(notice.risky ? "warn" : "", notice.text, buttons);
 }
 
 // ---------- workflow "⋯" menu ----------
-let menuFor = null;          // id of the workflow whose menu is open
+// It lives next to the list, so a redraw doesn't close it or take its keyboard focus.
+let menu = null;             // { id, node }
 let reordering = null;       // id of the workflow being moved up / down
 
-function closeMenu() { if (menuFor) { menuFor = null; render(); } }
-document.addEventListener("click", e => { if (menuFor && !e.target.closest(".pmenu, .more-btn")) closeMenu(); });
+function closeMenu() {
+  if (!menu) return;
+  menu.node.remove();
+  document.body.style.minHeight = "";
+  menu = null;
+  document.querySelectorAll(".more-btn.on").forEach(b => { b.classList.remove("on"); b.setAttribute("aria-expanded", "false"); });
+}
+document.addEventListener("click", e => { if (menu && !e.target.closest(".pmenu, .more-btn")) closeMenu(); });
 document.addEventListener("keydown", e => {
-  if (e.key !== "Escape") return;
-  if (menuFor) { closeMenu(); e.preventDefault(); }
-  else if (reordering) { reordering = null; render(); e.preventDefault(); }
+  if (e.key !== "Escape" || e.defaultPrevented) return;
+  if (menu) { const id = menu.id; closeMenu(); const b = document.querySelector(`.more-btn[data-more="${id}"]`); if (b) b.focus(); }
+  else if (reordering) { reordering = null; render(); }
+  else if (historyOf) showHistory(null);
+  else if (sheetMode) closeSheet();
+  else return;
+  e.preventDefault();
 });
 
-function workflowMenu(wf) {
+function openMenu(btn, wf) {
+  const again = menu && menu.id === wf.id;
+  closeMenu();
+  if (again) return;
   const item = (iconName, label, fn, cls) => el("button", { className: "pmenu-item" + (cls ? " " + cls : ""), role: "menuitem",
-    html: svgIcon(iconName, 14) + `<span>${label}</span>`, on: { click: e => { e.stopPropagation(); menuFor = null; render(); fn(); } } });
-  const m = el("div", { className: "pmenu", role: "menu" }, [
+    html: svgIcon(iconName, 15) + `<span>${label}</span>`, on: { click: () => { closeMenu(); fn(); } } });
+  const sep = () => el("hr");
+  const autosave = wf.autosave !== false;
+  const node = el("div", { className: "pmenu", role: "menu", "aria-label": wf.name }, [
+    isCurrent(wf) ? null : item("arrow", isOpenWf(wf) ? "Show its window" : "Open", () => openWorkflow(wf)),
+    popupStyle() === "tiles" && !isCurrent(wf) ? item("list", expanded.has(wf.id) ? "Hide tabs" : "Show tabs", () => toggleTabs(wf.id)) : null,
+    el("label", { className: "pmenu-item switch", title: "Changes to your tabs are saved to this workflow while it’s open" }, [
+      icon("save", 15), el("span", { textContent: "Autosave" }),
+      el("input", { type: "checkbox", checked: autosave, on: { change: e => send("setAutosave", { id: wf.id, value: e.target.checked }) } }),
+      el("span", { className: "track" })
+    ]),
+    isOpenWf(wf) && !isCurrent(wf) && !autosave ? item("save", "Save its tabs now", async () => flashSaved(await send("saveIntoWorkflow", { id: wf.id }))) : null,
+    sep(),
+    item("history", "History", () => showHistory(wf.id)),
     item("edit", "Edit", () => openSheet("edit", { id: wf.id, name: wf.name, icon: resolveIcon(wf.icon), color: wf.color || "" })),
-    item("eye", "Hide", async () => { if (reordering === wf.id) reordering = null; await send("editWorkflow", { id: wf.id, hidden: true }); }),
-    item("sort", "Reorder", () => { reordering = wf.id; pendingConfirm = null; render(); }),
-    item("trash", "Delete", () => { pendingConfirm = { id: wf.id, kind: "delete" }; render(); }, "danger")
+    item("sort", "Reorder", () => { reordering = wf.id; pendingConfirm = null; folded = true; render(); }),
+    item("eye", "Hide from popup", () => send("editWorkflow", { id: wf.id, hidden: true })),
+    sep(),
+    item("trash", "Delete", () => askInline(wf.id, "delete"), "danger")
   ]);
-  setTimeout(() => { const b = m.querySelector("button"); b && b.focus(); }, 0);
-  return m;
+  document.body.append(node);
+  menu = { id: wf.id, node };
+  btn.classList.add("on");
+  btn.setAttribute("aria-expanded", "true");
+  // Below the button; a short popup grows for it (Chrome allows 600 px), otherwise it moves up.
+  const r = btn.getBoundingClientRect(), h = node.offsetHeight, y = document.scrollingElement.scrollTop;
+  const top = Math.max(8, Math.min(r.bottom + 4, 592 - h));
+  node.style.top = top + y + "px";
+  node.style.left = Math.max(8, Math.min(r.right - node.offsetWidth, document.body.clientWidth - node.offsetWidth - 8)) + "px";
+  document.body.style.minHeight = Math.min(600, top + h + 8) + "px";
+  node.addEventListener("keydown", e => {
+    const all = [...node.querySelectorAll("button, input")], i = all.indexOf(document.activeElement);
+    const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];
+    if (to !== undefined) { e.preventDefault(); all[(to + all.length) % all.length].focus(); }
+  });
+  node.querySelector("button").focus();
 }
 
-// ---------- list ----------
+// ---------- ⋯ → History (history.js) ----------
+let historyOf = null;        // id of the workflow whose history is shown
+let historyNote = "";
+let backAsk = 0;             // the version you clicked "Go back" on, while the workflow is open: asks once more
+function showHistory(id) {
+  historyOf = id;
+  historyNote = "";
+  backAsk = 0;
+  if (id) { pendingConfirm = null; reordering = null; if (sheetMode) closeSheet(); }
+  render();
+  document.scrollingElement.scrollTop = 0;
+}
+let historyRender = 0;
+async function renderHistory(wf) {
+  const mine = ++historyRender;
+  const { wfCopies = {} } = await chrome.storage.local.get("wfCopies");
+  if (mine !== historyRender || historyOf !== wf.id) return;
+  const live = isOpenWf(wf) && wf.autosave !== false && settings.autosaveEnabled;
+  const list = versionList(wf, wfCopies[wf.id], {
+    back: async (v, btn) => {
+      if (live && backAsk !== v.at) {
+        backAsk = v.at;
+        btn.textContent = "Change open tabs?";
+        btn.title = "The workflow is open: tabs that weren’t in this version are closed in the browser";
+        return;
+      }
+      const r = await send("restoreWorkflowCopy", { id: wf.id, takenAt: v.at });
+      backAsk = 0;
+      historyNote = r.ok ? `Back to ${plural(v.tabs.length, "tab")}. You can go back again below.` : r.error || "That didn’t work – try again";
+      load();
+    },
+    add: async t => {
+      const r = await send("addTab", { id: wf.id, win: Math.max(0, (wf.windows || []).length - 1), url: t.url, title: t.title, name: t.name, favIconUrl: t.favIconUrl });
+      historyNote = r.ok ? `Put “${t.name || t.title || t.url}” back` : r.error || "That didn’t work – try again";
+      load();
+    }
+  });
+  const y = document.scrollingElement.scrollTop;
+  els.main.replaceChildren(el("div", { className: "hist" }, [
+    el("div", { className: "hist-top" }, [
+      el("button", { className: "iconbtn back", title: "Back", "aria-label": "Back", html: svgIcon("chevron", 16), on: { click: () => showHistory(null) } }),
+      el("div", { className: "g" }, [el("h2", { textContent: wf.name }), el("div", { className: "meta", textContent: `History, ${plural(countTabs(wf.windows), "tab")} now` })])
+    ]),
+    historyNote ? el("div", { className: "hist-note", role: "status", textContent: historyNote }) : null,
+    list
+  ]));
+  document.scrollingElement.scrollTop = y;
+}
+
+// ---------- tabs of a workflow ----------
+const TABS_SHOWN = 7;
+const expanded = new Set();          // workflows with their tabs shown (list and tiles)
+const inFull = new Set();            // … all of them, not just the first few
+let folded = !settings.popupShowTabs;     // side rail: names of all workflows instead of one workflow's tabs
+let selected = null;                 // side rail: the workflow on the right
+function toggleTabs(id) { expanded.has(id) ? expanded.delete(id) : expanded.add(id); render(); }
+
+function hostOf(url) {
+  try { const u = new URL(url); return /^https?:$/.test(u.protocol) ? u.hostname.replace(/^www\./, "") : ""; } catch (_) { return ""; }
+}
+function favicon(url, stored) {
+  const none = () => el("span", { className: "fav", html: svgIcon("globe2", 11) });
+  const src = /^https?:/i.test(url) ? chrome.runtime.getURL(`/_favicon/?pageUrl=${encodeURIComponent(url)}&size=32`)
+    : stored && /^(https?:|data:)/.test(stored) ? stored : "";
+  if (!src) return none();
+  const img = el("img", { src, alt: "" });
+  img.addEventListener("error", () => img.replaceWith(none()));
+  return img;
+}
+
 function renderTabs(wf) {
-  const ul = el("ul", { className: "tabs", "data-wf": wf.id });
+  const ul = el("ul", { className: "tabs" });
+  const live = isOpenWf(wf) && wf.autosave !== false && settings.autosaveEnabled;
+  const total = countTabs(wf.windows), all = inFull.has(wf.id) || total <= TABS_SHOWN + 1;
   let n = 0;
-  const live = openWorkflowIds(state).has(wf.id) && wf.autosave !== false && settings.autosaveEnabled;
   (wf.windows || []).forEach((w, wi) => {
-    if (wf.windows.length > 1) ul.append(el("li", { className: "win", textContent: `Window ${wi + 1}` }));
+    if (wf.windows.length > 1 && (all || n < TABS_SHOWN)) ul.append(el("li", { className: "win", textContent: `Window ${wi + 1}` }));
     w.tabs.forEach((t, ti) => {
-      n++;
-      let fav;
-      if (/^https?:/.test(t.url) && chrome.runtime.getURL) {
-        fav = el("img", { src: chrome.runtime.getURL(`/_favicon/?pageUrl=${encodeURIComponent(t.url)}&size=32`), alt: "" });
-        fav.addEventListener("error", () => fav.replaceWith(el("span", { className: "fav" })));
-      } else if (t.favIconUrl && /^(https?:|data:)/.test(t.favIconUrl)) {
-        fav = el("img", { src: t.favIconUrl, alt: "" });
-        fav.addEventListener("error", () => fav.replaceWith(el("span", { className: "fav" })));
-      } else fav = el("span", { className: "fav" });
-      const slot = el("span", { className: "slot" }, [
-        el("span", { className: "num", textContent: n }),
-        el("button", { className: "x", title: live ? "Close this tab" : "Remove from workflow",
-          "aria-label": live ? "Close this tab" : "Remove from workflow", html: svgIcon("close", 11),
-          on: { click: e => { e.stopPropagation(); send("removeTab", { id: wf.id, win: wi, idx: ti }); } } })
-      ]);
-      // Title or favicon: open the tab (switches to it if the workflow is open, else opens it in a new tab).
+      if (++n > TABS_SHOWN && !all) return;
       const label = t.name || t.title || t.url;
-      const openTab = e => { e.stopPropagation(); send("focusTab", { id: wf.id, win: wi, idx: ti }); window.close(); };
-      fav.classList.add("go");
-      fav.addEventListener("click", openTab);
-      ul.append(el("li", { title: t.title || t.name || t.url }, [
-        slot,
-        fav,
-        t.pinned ? el("span", { html: svgIcon("pin", 12), style: "display:contents" }) : null,
-        el("span", { className: "t go", textContent: label, on: { click: openTab } })
+      const at = { id: wf.id, win: wi, idx: ti, was: t.url };
+      const x = live ? "Close this tab" : "Remove from workflow";
+      ul.append(el("li", { title: `${label}\n${t.url}` }, [
+        el("button", { className: "tab", on: { click: () => { send("focusTab", at); window.close(); } } }, [
+          favicon(t.url, t.favIconUrl),
+          el("span", { className: "t", textContent: label }),
+          t.pinned ? icon("pin", 12) : null,
+          settings.popupSites ? el("span", { className: "host", textContent: hostOf(t.url) }) : null
+        ]),
+        el("button", { className: "x", title: x, "aria-label": `${x}: ${label}`, html: svgIcon("close", 12), on: { click: () => send("removeTab", at) } })
       ]));
     });
   });
+  if (!total) ul.append(el("li", { className: "win", textContent: "No tabs in this workflow yet" }));
+  if (total > TABS_SHOWN + 1) ul.append(el("li", {}, [el("button", { className: "more-tabs" + (all ? " up" : ""), on: { click: () => { all ? inFull.delete(wf.id) : inFull.add(wf.id); render(); } } },
+    [icon("chevron", 16), el("span", { textContent: all ? "Show fewer" : `Show ${total - TABS_SHOWN} more tabs` })])]));
   return ul;
 }
 
-function renderItem(wf) {
-  const isActive = wf.id === state.activeWorkflowId;           // the workflow you're in
-  const isOpenWin = openWorkflowIds(state).has(wf.id);         // open in some window
-  const tabsN = countTabs(wf.windows);
-  const autosave = wf.autosave !== false;
-  const isOpen = expanded.has(wf.id);
+// ---------- pieces shared by the three styles ----------
+function when(ts) {
+  if (!ts || Date.now() - ts < 864e5) return timeAgo(ts);
+  const d = new Date(ts);
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) });
+}
+const tabsText = wf => plural(countTabs(wf.windows), "tab");
+const openText = wf => (isCurrent(wf) ? "Open now, " : isOpenWf(wf) ? "Open, " : "") + tabsText(wf);
+const moreBtn = wf => el("button", { className: "iconbtn more-btn" + (menu && menu.id === wf.id ? " on" : ""), "data-more": wf.id, title: "More", "aria-label": `More for ${wf.name}`,
+  "aria-haspopup": "menu", "aria-expanded": String(!!menu && menu.id === wf.id), html: svgIcon("more", 16), on: { click: e => openMenu(e.currentTarget, wf) } });
+const foldBtn = (open, fn, what = "tabs") => el("button", { className: "iconbtn fold" + (open ? " up" : ""), title: `${open ? "Hide" : "Show"} ${what}`, "aria-label": `${open ? "Hide" : "Show"} ${what}`,
+  "aria-expanded": String(open), html: svgIcon("chevron", 16), on: { click: fn } });
+const openTitle = wf => (isOpenWf(wf) ? "Show its window" : settings.switchMode === "windows" ? "Open in a new window" : "Close current tabs and open this workflow");
 
-  const right = isActive
-    ? el("span", { className: "current", textContent: "Open now" })
-    : isOpenWin
-    ? el("button", { className: "btn sm", html: "Show" + svgIcon("arrow", 13), title: "Bring this workflow's window to the front",
-        on: { click: e => openNow(wf, e.currentTarget) } })
-    : el("button", {
-        className: "btn sm", html: "Open" + svgIcon("arrow", 13),
-        title: settings.switchMode === "windows" ? "Open this workflow in a new window" : "Close current tabs and open this workflow",
-        on: { click: (e) => {
-          const notice = switchNotice(state, settings, wf);
-          if (settings.confirmSwitch || notice.risky) { pendingConfirm = { id: wf.id, kind: "open" }; render(); }
-          else openNow(wf, e.currentTarget);
-        } }
-      });
+const saveBtn = (cls = "btn primary save") => (savedFlash
+  ? el("button", { className: cls, title: savedFlash.text, "aria-live": "polite", html: svgIcon(savedFlash.ok ? "check" : "close", 15) + (savedFlash.ok ? "Saved" : "Nothing to save") })
+  : el("button", { className: cls, html: svgIcon("save", 15) + "Save current", on: { click: saveCurrent },
+      title: state.workflows[state.activeWorkflowId] ? `Save your open tabs into “${state.workflows[state.activeWorkflowId].name}” now` : "Save your open tabs as a new workflow" }));
+const dividerBtn = label => (settings.popupDivider ? el("button", { className: "btn divider" + (label ? "" : " square"), title: "Insert a divider tab after this tab" + (dividerKey ? ` (${dividerKey})` : ""),
+  "aria-label": "Insert a divider tab", html: svgIcon("divider", 15) + (label || ""), on: { click: async () => { await send("insertDividerTab"); window.close(); } } }) : null);
+const newBtn = (cls, label) => el("button", { className: cls, html: svgIcon("plus", 16) + (label ? `<span>${label}</span>` : ""), title: "New workflow", "aria-label": "New workflow", on: { click: newWorkflow } });
 
-  const toggle = el("label", { className: "switch", title: autosave
-      ? "Autosave on: changes to your tabs are saved to this workflow while it's open"
-      : "Autosave off: this workflow only changes when you save it manually" }, [
-    el("input", { type: "checkbox", checked: autosave, on: { change: e => send("setAutosave", { id: wf.id, value: e.target.checked }) } }),
-    el("span", { className: "track" }),
-    el("span", { className: "lbl", textContent: "Autosave" })
-  ]);
-
-  const foot = el("div", { className: "item-foot" }, [
-    toggle,
-    el("span", { className: "spacer" }),
-    isOpenWin && !autosave
-      ? (savedFlash && savedFlash.id === wf.id
-        ? el("span", { className: "saved-flash" + (savedFlash.ok ? "" : " fail"), role: "status",
-            style: `animation-delay: -${Math.min(SAVED_FLASH_MS, Date.now() - savedFlash.at)}ms`,
-            title: savedFlash.ok ? savedFlash.text : "There were no open tabs to save",
-            html: svgIcon(savedFlash.ok ? "check" : "close", 14) + (savedFlash.ok ? "Saved" : "Nothing to save") })
-        : el("button", { className: "iconbtn" + (savedFlashBack === wf.id ? " fade-in" : ""), title: "Save open tabs into this workflow now", html: svgIcon("save", 15),
-            on: { click: () => saveManually(wf) } }))
-      : null,
-    el("button", { className: "iconbtn open" + (isOpen ? " expanded" : ""), title: isOpen ? "Hide tabs" : "Show tabs",
-      html: svgIcon("chevron", 16), on: { click: () => { isOpen ? expanded.delete(wf.id) : expanded.add(wf.id); render(); } } }),
-    el("span", { className: "more-wrap" }, [
-      el("button", { className: "iconbtn more-btn" + (menuFor === wf.id ? " on" : ""), title: "More", "aria-haspopup": "menu",
-        "aria-expanded": menuFor === wf.id ? "true" : "false", html: svgIcon("more", 16),
-        on: { click: e => { e.stopPropagation(); menuFor = menuFor === wf.id ? null : wf.id; render(); } } }),
-      menuFor === wf.id ? workflowMenu(wf) : null
-    ])
-  ]);
-
-  // Reorder mode: move up / down until "Done".
+// Reorder mode: move up / down until "Done".
+function reorderBar(wf) {
   const visible = Object.values(state.workflows).filter(w => !w.hidden).sort(workflowOrder);
   const pos = visible.findIndex(w => w.id === wf.id);
-  const move = dir => async e => { e.stopPropagation(); await send("reorderWorkflow", { id: wf.id, dir, visibleOnly: true }); };
-  const reorderBar = reordering === wf.id ? el("div", { className: "reorder-bar" }, [
-    el("span", { className: "reorder-lbl", textContent: "Move this workflow" }),
-    el("button", { className: "iconbtn up", title: "Move up", "aria-label": "Move up", html: svgIcon("chevron", 16),
-      disabled: pos <= 0, on: { click: move(-1) } }),
-    el("button", { className: "iconbtn", title: "Move down", "aria-label": "Move down", html: svgIcon("chevron", 16),
-      disabled: pos >= visible.length - 1, on: { click: move(1) } }),
+  const move = (dir, label, off) => el("button", { className: "iconbtn" + (dir < 0 ? " up" : ""), title: label, "aria-label": label, html: svgIcon("chevron", 16), disabled: off,
+    on: { click: () => send("reorderWorkflow", { id: wf.id, dir, visibleOnly: true }) } });
+  return el("div", { className: "reorder-bar" }, [
+    el("span", { className: "g", textContent: "Move this workflow" }), move(-1, "Move up", pos <= 0), move(1, "Move down", pos >= visible.length - 1),
     el("button", { className: "btn sm primary", textContent: "Done", on: { click: () => { reordering = null; render(); } } })
-  ]) : null;
-
-  return el("li", { className: "item" + (isActive ? " active" : "") + (isOpenWin && !isActive ? " open-elsewhere" : "")
-      + (reordering === wf.id ? " reordering" : ""), "data-color": wf.color || null }, [
-    el("div", { className: "item-head" }, [
-      el("div", { className: "tile", html: svgIcon(resolveIcon(wf.icon), 18) }),
-      el("div", { className: "item-main" }, [
-        el("div", { className: "item-name", textContent: wf.name }),
-        el("div", { className: "item-meta", textContent:
-          plural(tabsN, "tab") +
-          (wf.windows && wf.windows.length > 1 ? ` · ${plural(wf.windows.length, "window")}` : "") +
-          ` · saved ${timeAgo(wf.savedAt)}` })
-      ]),
-      right
-    ]),
-    pendingConfirm && pendingConfirm.id === wf.id ? confirmBox(wf, pendingConfirm.kind) : null,
-    reorderBar || foot,
-    isOpen ? renderTabs(wf) : null
   ]);
 }
+// The question or the reorder buttons of a workflow, if any.
+const extra = wf => (pendingConfirm && pendingConfirm.id === wf.id ? confirmBox(wf) : reordering === wf.id ? reorderBar(wf) : null);
 
-function render() {
-  const { workflows, currentSession } = state;
-  const n = currentSession ? countTabs(currentSession.windows) : 0;
-  const cur = workflows[state.activeWorkflowId];
-  // Green only when your tabs really are being autosaved: not when autosave is paused everywhere,
-  // or turned off for the workflow you're in (then it only changes when you press save).
-  els.status.innerHTML = "";
-  if (!settings.autosaveEnabled) {
-    els.status.append(el("span", { className: "dot off" }), "Autosave paused – turn it on in Settings");
-  } else if (cur && cur.autosave === false) {
-    els.status.append(el("span", { className: "dot off" }),
-      `Autosave off for “${cur.name}” · saved ${timeAgo(cur.savedAt)}`);
-  } else {
-    els.status.append(el("span", { className: "dot" }),
-      currentSession ? `Autosaved · ${plural(n, "tab")} · ${timeAgo(currentSession.savedAt)}` : "Not saved yet");
-  }
-  els.status.title = els.status.textContent;
-
-  els.saveBtn.title = cur ? `Save your open tabs into “${cur.name}” now` : "Save your open tabs as a new workflow";
-  const list = Object.values(workflows).filter(w => !w.hidden).sort(workflowOrder);
-  els.count.textContent = list.length || "";
-  // The list is rebuilt on every change (a tab loading, autosave…): keep every scroll position –
-  // the page, the list and each workflow's open tab list – instead of jumping back to the top.
-  const scrollers = [document.scrollingElement, els.list, ...ancestors(els.list)].filter(Boolean);
-  const outer = scrollers.map(n => n.scrollTop);
-  const inner = {};
-  for (const ul of els.list.querySelectorAll("ul.tabs[data-wf]")) if (ul.scrollTop) inner[ul.dataset.wf] = ul.scrollTop;
-  if (menuFor && !list.some(w => w.id === menuFor)) menuFor = null;
-  if (reordering && !list.some(w => w.id === reordering)) reordering = null;
-  els.list.innerHTML = "";
-  els.empty.classList.toggle("hidden", list.length > 0);
-  const hiddenN = Object.values(workflows).filter(w => w.hidden).length;
-  els.empty.textContent = hiddenN
-    ? `All your workflows are hidden. Show them again from the Session Manager (⋯ → Show in popup).`
-    : "No workflows yet. Save your current tabs or create a new workflow to get started.";
-  for (const wf of list) els.list.append(renderItem(wf));
-  for (const ul of els.list.querySelectorAll("ul.tabs[data-wf]")) if (inner[ul.dataset.wf]) ul.scrollTop = inner[ul.dataset.wf];
-  scrollers.forEach((n, i) => { if (outer[i]) n.scrollTop = outer[i]; });
+// ---------- 1. Compact list ----------
+function drawList(list) {
+  return [el("ul", { className: "rows" }, list.map(wf => {
+    const cur = isCurrent(wf), open = expanded.has(wf.id);
+    const main = [el("span", { className: "tile", html: svgIcon(resolveIcon(wf.icon), 16) }), el("span", { className: "name", textContent: wf.name }),
+      el("span", { className: "meta", textContent: openText(wf) }), cur ? null : el("span", { className: "go", html: (isOpenWf(wf) ? "Show" : "Open") + svgIcon("arrow", 13) })];
+    return el("li", { className: "wf" + (cur ? " now" : "") + (reordering === wf.id ? " moving" : ""), "data-id": wf.id, "data-color": wf.color || null }, [
+      el("div", { className: "row" }, [
+        cur ? el("div", { className: "row-main" }, main) : el("button", { className: "row-main", title: openTitle(wf), on: { click: () => openWorkflow(wf) } }, main),
+        foldBtn(open, () => toggleTabs(wf.id)), moreBtn(wf)
+      ]),
+      extra(wf), open ? renderTabs(wf) : null
+    ]);
+  }))];
 }
-function ancestors(n) {
-  const out = [];
-  for (let p = n.parentElement; p && p !== document.body; p = p.parentElement) out.push(p);
+
+// ---------- 2. Bright panel and tiles ----------
+function autosaveSwitch(wf) {
+  return el("label", { className: "switch", title: "Changes to your tabs are saved to this workflow while it’s open" }, [
+    el("input", { type: "checkbox", checked: wf.autosave !== false, on: { change: e => send("setAutosave", { id: wf.id, value: e.target.checked }) } }),
+    el("span", { className: "track" }), el("span", { textContent: "Autosave" })
+  ]);
+}
+function drawTiles(list) {
+  const panel = wf => {
+    const open = expanded.has(wf.id);
+    return el("section", { className: "panel", "data-id": wf.id, "data-color": wf.color || null }, [
+      el("div", { className: "panel-head" }, [el("span", { className: "sq" }), el("h2", { textContent: wf.name }), moreBtn(wf), foldBtn(open, () => toggleTabs(wf.id))]),
+      el("div", { className: "meta" }, [el("b", { textContent: "Open now" }), `, ${tabsText(wf)}, saved ${when(wf.savedAt)}`]),
+      extra(wf), open ? renderTabs(wf) : null,
+      el("div", { className: "panel-foot" }, [saveBtn(), dividerBtn("Divider"), el("span", { className: "g" }), autosaveSwitch(wf)])
+    ]);
+  };
+  const tile = wf => {
+    const big = extra(wf), open = expanded.has(wf.id);
+    const hosts = new Map((wf.windows || []).flatMap(w => w.tabs).filter(t => hostOf(t.url)).map(t => [hostOf(t.url), t]));
+    return el("article", { className: "tl" + (big || open ? " wide" : ""), "data-id": wf.id, "data-color": wf.color || null }, [
+      el("button", { className: "tl-main", title: openTitle(wf), "aria-label": `Open ${wf.name}`, on: { click: () => openWorkflow(wf) } }, [
+        el("span", { className: "sq" }), el("span", { className: "name", textContent: wf.name }),
+        el("span", { className: "meta", textContent: isOpenWf(wf) ? openText(wf) : `${tabsText(wf)}, ${when(wf.savedAt)}` }),
+        settings.popupSites ? el("span", { className: "strip" }, [...hosts.values()].slice(0, 5).map(t => favicon(t.url, t.favIconUrl))) : null
+      ]),
+      moreBtn(wf), big, open ? renderTabs(wf) : null
+    ]);
+  };
+  const cur = reordering ? null : list.find(isCurrent);
+  const nowhere = !state.workflows[state.activeWorkflowId];
+  const out = [nowhere ? el("section", { className: "panel none" }, [
+      el("div", { className: "panel-head" }, [el("h2", { textContent: "Not in a workflow" })]),
+      el("div", { className: "meta", textContent: `Save your ${plural(openTabsN(), "open tab")} as a new workflow` }),
+      el("div", { className: "panel-foot" }, [saveBtn(), dividerBtn("Divider")])
+    ]) : null];
+  const grid = el("div", { className: "grid" }, list.map(wf => (wf === cur ? panel(wf) : tile(wf))));
+  if (!cur && !nowhere) out.push(el("div", { className: "solo-foot" }, [saveBtn(), dividerBtn("Divider")]));       // the one you're in is hidden, or you're reordering
+  grid.append(newBtn("tl new", "New workflow"));
+  out.push(grid);
   return out;
 }
 
+// ---------- 3. Side rail ----------
+function drawRail(list) {
+  if (!list.some(w => w.id === selected)) selected = (list.find(isCurrent) || list[0] || {}).id || null;
+  const names = folded || !selected;
+  const wf = state.workflows[selected];
+  const chip = w => el("button", { className: "chip" + (!names && w.id === selected ? " sel" : ""), title: w.name, "aria-label": `Show the tabs of ${w.name}`, "aria-pressed": String(!names && w.id === selected),
+    "data-id": w.id, "data-color": w.color || null, html: svgIcon(resolveIcon(w.icon), 18) + (isOpenWf(w) ? "<i></i>" : ""), on: { click: () => { selected = w.id; folded = false; render(); } } });
+  const sub = w => el("div", { className: "meta" }, [isCurrent(w) ? el("i", { className: "dot" }) : null, isOpenWf(w) ? openText(w) : `${tabsText(w)}, ${when(w.savedAt)}`]);
+  const tools = el("div", { className: "rail-tools" }, [managerBtn, themeBtn]);
+  const buttons = open => el("div", { className: "pane-foot" }, open
+    ? [el("button", { className: "btn primary save", html: `<span>${isOpenWf(open) ? "Show its window" : "Open workflow"}</span>` + svgIcon("arrow", 15), title: openTitle(open), on: { click: () => openWorkflow(open) } })]
+    : [saveBtn(), dividerBtn()]);
+  if (names) {
+    // One line per workflow, next to its icon.
+    return [el("div", { className: "rail names" }, [
+      el("div", { className: "lines" }, [
+        ...list.flatMap(w => [chip(w), el("div", { className: "line", "data-id": w.id }, [
+          el("div", { className: "line-row" }, [el("div", { className: "g" }, [el("div", { className: "name", textContent: w.name }), sub(w)]),
+            isCurrent(w) ? null : el("button", { className: "btn sm", textContent: isOpenWf(w) ? "Show" : "Open", title: openTitle(w), on: { click: () => openWorkflow(w) } }), moreBtn(w)]),
+          extra(w)])]),
+        newBtn("chip add"), el("button", { className: "line add-line", textContent: "New workflow", on: { click: newWorkflow } })
+      ]), tools, buttons()
+    ])];
+  }
+  return [el("div", { className: "rail" }, [
+    el("div", { className: "chips" }, [...list.map(chip), newBtn("chip add")]),
+    el("div", { className: "pane" }, [
+      el("div", { className: "line-row" }, [el("div", { className: "g" }, [el("h2", { textContent: wf.name }), sub(wf)]), moreBtn(wf), foldBtn(true, () => { folded = true; render(); })]),
+      extra(wf), renderTabs(wf)
+    ]), tools, buttons(isCurrent(wf) ? null : wf)
+  ])];
+}
+
+// ---------- drawing ----------
+const openTabsN = () => (state.currentSession ? countTabs(state.currentSession.windows) : 0);
+let dividerKey = "";         // the shortcut the browser really uses for the divider
+
+function drawStatus(list) {
+  const cur = state.workflows[state.activeWorkflowId];
+  // Green only when your tabs really are being autosaved: not when autosave is paused everywhere,
+  // or turned off for the workflow you're in (then it only changes when you press save).
+  const on = settings.autosaveEnabled && !(cur && cur.autosave === false);
+  const text = !settings.autosaveEnabled ? "Autosave paused – turn it on in Settings"
+    : !on ? `Autosave off, saved ${when(cur.savedAt)}`
+    : popupStyle() === "tiles" ? plural(list.length, "workflow")
+    : state.currentSession ? `Autosaved, ${plural(openTabsN(), "tab")}` : "Not saved yet";
+  els.status.replaceChildren(...(on && popupStyle() === "tiles" ? [] : [el("span", { className: "dot" + (on ? "" : " off") })]), text);
+  els.status.title = state.currentSession && on ? `Saved ${timeAgo(state.currentSession.savedAt)}` : text;
+}
+
+// Which control has the keyboard, so it still has it after a redraw.
+const controlKey = n => { const w = n.closest("[data-id]"); return `${w ? w.dataset.id : ""}|${n.className.replace(/ (up|on|sel)\b/g, "")}|${n.getAttribute("aria-label") || ""}`; };
+
+function render() {
+  const style = popupStyle();
+  document.body.dataset.popup = style;
+  document.documentElement.style.setProperty("--popup-w", (Number(settings.popupWidth) || DEFAULT_SETTINGS.popupWidth) + "px");
+  let list = Object.values(state.workflows).filter(w => !w.hidden).sort(workflowOrder);
+  if (reordering && !list.some(w => w.id === reordering)) reordering = null;
+  if (menu && !list.some(w => w.id === menu.id)) closeMenu();
+  if (historyOf && !state.workflows[historyOf]) historyOf = null;
+  // While reordering you see the real order.
+  if ((settings.popupOpenFirst || style === "tiles") && !reordering) list = [...list.filter(isCurrent), ...list.filter(w => !isCurrent(w))];
+  drawStatus(list);
+
+  const rail = style === "rail" && !historyOf;
+  els.top.classList.toggle("hidden", rail);
+  els.main.classList.toggle("hidden", false);
+  if (!rail && managerBtn.parentElement !== $("topRight")) $("topRight").append(managerBtn, themeBtn);
+  els.foot.classList.toggle("hidden", style !== "list" || !!historyOf);
+  if (historyOf) return renderHistory(state.workflows[historyOf]);
+  if (style === "list") els.foot.replaceChildren(...[newBtn("btn primary", "New"), saveBtn("btn save"), dividerBtn()].filter(Boolean));
+
+  // Everything is rebuilt on every change (a tab loading, autosave…): keep the scroll places and the keyboard focus.
+  const scrollers = [".chips", ".pane", ".lines"];
+  const places = scrollers.map(s => { const n = els.main.querySelector(s); return n ? n.scrollTop : 0; });
+  const y = document.scrollingElement.scrollTop;
+  const had = els.main.contains(document.activeElement) ? controlKey(document.activeElement) : null;
+  const hiddenN = Object.values(state.workflows).length - list.length;
+  const empty = list.length ? null : el("div", { className: "empty", textContent: hiddenN
+    ? "All your workflows are hidden. Show them again in Settings → Popup."
+    : "No workflows yet. Save your current tabs or create a new workflow to get started." });
+  els.main.replaceChildren(...[style !== "rail" ? empty : null, ...(style === "tiles" ? drawTiles : style === "rail" ? drawRail : drawList)(list)].filter(Boolean));
+  scrollers.forEach((s, i) => { const n = places[i] && els.main.querySelector(s); if (n) n.scrollTop = places[i]; });
+  document.scrollingElement.scrollTop = y;
+  if (had) { const n = [...els.main.querySelectorAll("button, input")].find(b => controlKey(b) === had); if (n) n.focus({ preventScroll: true }); }
+}
+
+let shownTabsOnce = false;
 async function load() {
   const data = await chrome.storage.local.get(["workflows", "activeWorkflowId", "currentSession", "openWindows"]);
   state = { workflows: data.workflows || {}, activeWorkflowId: data.activeWorkflowId || null,
             currentSession: data.currentSession || null, openWindows: data.openWindows || {} };
+  if (!shownTabsOnce) {
+    shownTabsOnce = true;
+    if (settings.popupShowTabs && state.activeWorkflowId) expanded.add(state.activeWorkflowId);
+  }
   render();
 }
 
-// ---------- static UI ----------
-els.logo.innerHTML = svgIcon("layers", 18);
-$("topRight").append(
-  el("button", { className: "iconbtn", title: "Open Session Manager", html: svgIcon("dashboard", 16),
-    on: { click: () => { send("openManager", {}); window.close(); } } }),
-  themeToggle()
-);
-els.newBtn.innerHTML = svgIcon("plus", 16) + "New workflow";
-els.saveBtn.innerHTML = svgIcon("save", 15) + "Save current";
+// ---------- actions ----------
 // "New workflow" goes straight to naming it – nothing to answer first.
-els.newBtn.addEventListener("click", () => {
+function newWorkflow() {
   const active = state.workflows[state.activeWorkflowId];
   let save, text;
   if (settings.switchMode === "windows") {
     save = { mode: "none" };
     text = "It opens in a new window with one empty tab. Your current workflow stays open.";
-  } else if (active && active.autosave !== false) {
+  } else if (active && active.autosave !== false && settings.autosaveEnabled) {
     save = { mode: "active" };
     text = `Your tabs stay saved in “${active.name}”. They close and you start with one empty tab.`;
   } else if (active) {
@@ -489,23 +662,39 @@ els.newBtn.addEventListener("click", () => {
     text = `“${active.name}” stays as you last saved it. Your tabs close and you start with one empty tab.`;
   } else {
     // No workflow open: the tabs you have open simply become the new workflow (nothing closes).
-    openSheet("new2", { name: "", icon: "folder", saveOpenTabs: true, text: "Your open tabs will be saved in this new Workflow" });
+    openSheet("new2", { name: "", icon: "folder", saveOpenTabs: true, text: "Your open tabs will be saved in this new workflow." });
     return;
   }
   openSheet("new2", { name: "", icon: "folder", save, text });
-});
+}
 // "Save current": save the open tabs into the workflow you're in. Not in a workflow: save them as a new one.
-els.saveBtn.addEventListener("click", async () => {
-  const active = state.workflows[state.activeWorkflowId];
-  if (!active) return openSheet("save", { name: "", icon: "folder" });
-  const r = await send("saveCurrent");
-  if (!r.ok || !r.result) return openSheet("save", { name: "", icon: "folder" });
-  els.saveBtn.innerHTML = svgIcon("check", 15) + "Saved";
-  els.saveBtn.title = `Saved ${plural(r.result.tabs, "tab")} to “${r.result.name}”`;
-  setTimeout(() => { els.saveBtn.innerHTML = svgIcon("save", 15) + "Save current"; }, 1500);
+async function saveCurrent() {
+  if (!state.workflows[state.activeWorkflowId]) return openSheet("save", { name: "", icon: "folder" });
+  flashSaved(await send("saveCurrent"));
+}
+
+// ---------- static UI ----------
+els.logo.innerHTML = svgIcon("layers", 18);
+const managerBtn = el("button", { className: "iconbtn", title: "Open Session Manager", "aria-label": "Open Session Manager", html: svgIcon("dashboard", 16),
+  on: { click: () => { send("openManager", {}); window.close(); } } });
+const themeBtn = themeToggle();
+$("topRight").append(managerBtn, themeBtn);
+
+let settingsSeen = false;
+onSettings(s => {
+  // Turned on or off while the popup shows (the preview in Settings).
+  if (!settingsSeen || s.popupShowTabs !== settings.popupShowTabs) {
+    folded = !s.popupShowTabs;
+    if (state.activeWorkflowId) s.popupShowTabs ? expanded.add(state.activeWorkflowId) : expanded.delete(state.activeWorkflowId);
+  }
+  settingsSeen = true;
+  settings = s;
+  render();
 });
-els.dividerBtn.innerHTML = svgIcon("divider", 16);
-els.dividerBtn.addEventListener("click", async () => { await send("insertDividerTab"); window.close(); });
+if (chrome.commands) chrome.commands.getAll().then(all => {
+  const c = all.find(x => x.name === "insert-divider");
+  if (c && c.shortcut) { dividerKey = c.shortcut; render(); }
+}).catch(() => {});
 
 chrome.storage.onChanged.addListener((changes, area) => { if (area === "local") load(); });
 load();

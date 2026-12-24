@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Tab Workflows – Session Manager & Tab Saver",
   "short_name": "Tab Workflows",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "description": "Save your tabs as named workflows and switch between them in one click. Autosaves sessions, keeps tab order and tab groups.",
   "minimum_chrome_version": "104",
   "permissions": [
@@ -63,12 +63,6 @@
       "description": "Open the Tab Session Manager"
     }
   },
-  "web_accessible_resources": [
-    {
-      "resources": ["_favicon/*"],
-      "matches": ["<all_urls>"]
-    }
-  ],
   "optional_host_permissions": [
     "https://*/*",
     "http://*/*"

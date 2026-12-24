@@ -40,6 +40,14 @@ function send(type, payload = {}) {
   });
 }
 
+// Do something and say how it went: `msg` only when it worked, otherwise what went wrong.
+async function act(type, payload, msg, action) {
+  const r = await send(type, payload);
+  if (!r.ok) toast(r.error || "That didn’t work – try again");
+  else if (msg) toast(msg, action);
+  return r;
+}
+
 let toastTimer;
 function toast(msg, action) {
   const t = $("toast");
@@ -112,7 +120,8 @@ function download(filename, data) {
 function exportPayload(list) {
   return {
     app: "tab-workflows", version: 1, exportedAt: new Date().toISOString(),
-    workflows: list.map(w => ({ name: w.name, icon: resolveIcon(w.icon), autosave: w.autosave !== false, windows: w.windows || [] }))
+    workflows: list.map(w => ({ name: w.name, icon: resolveIcon(w.icon), autosave: w.autosave !== false, windows: w.windows || [],
+      ...Object.fromEntries(["color", "tags", "note", "hidden", "noPins"].filter(k => w[k]).map(k => [k, w[k]])) }))
   };
 }
 const slug = s => (s || "workflow").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "workflow";
@@ -288,13 +297,12 @@ function confirmDialog(title, text, okLabel = "OK", danger = false, wf) {
 async function newWorkflow() {
   const r = await workflowDialog({ title: "New workflow", text: "Creates an empty workflow. Drag tabs into it or add links. Your open tabs stay as they are.", submit: "Create" });
   if (!r) return;
-  await send("createEmptyWorkflow", r);
-  toast(`Created “${r.name}”`);
+  await act("createEmptyWorkflow", r, `Created “${r.name}”`);
 }
 
 async function editWorkflow(wf) {
   const r = await workflowDialog({ title: "Edit workflow", name: wf.name, icon: wf.icon, submit: "Save", wf });
-  if (r) await send("editWorkflow", { id: wf.id, ...r });
+  if (r) await act("editWorkflow", { id: wf.id, ...r });
 }
 
 async function openWorkflow(wf) {
@@ -304,7 +312,10 @@ async function openWorkflow(wf) {
   if (settings.confirmSwitch || notice.risky) {
     if (notice.saveId) {
       const save = await confirmDialog(`Save before opening “${wf.name}”?`, notice.text + " Save them first?", "Save & open", false, wf);
-      if (save) await send("saveIntoWorkflow", { id: notice.saveId });
+      if (save) {
+        const r = await send("saveIntoWorkflow", { id: notice.saveId });
+        if (!r.ok || !r.result) return toast(`Couldn’t save, so “${wf.name}” wasn’t opened`);
+      }
       else if (!(await confirmDialog(`Open “${wf.name}” without saving?`, "Unsaved changes in the current workflow will be lost.", "Open anyway", true, wf))) return;
     } else if (!(await confirmDialog(`Open “${wf.name}”?`, notice.text, notice.risky ? "Open anyway" : "Open", notice.risky, wf))) return;
   }
@@ -356,8 +367,7 @@ function pinnedChoiceDialog(wf) {
 
 async function deleteWorkflow(wf) {
   if (settings.confirmDelete && !(await confirmDialog(`Delete “${wf.name}”?`, `Its ${plural(countTabs(wf), "saved tab")} will be removed. Your open tabs are not affected.`, "Delete", true, wf))) return;
-  await send("deleteWorkflow", { id: wf.id });
-  toast(`Deleted “${wf.name}” – it’s in History & trash`, undoAction);
+  await act("deleteWorkflow", { id: wf.id }, `Deleted “${wf.name}” – it’s in History & trash`, undoAction);
 }
 
 async function copyLinks(wf) {
@@ -373,11 +383,12 @@ function cardMenu(anchor, wf) {
     { group: "Edit", icon: "tag", label: "Note, colour & tags…", action: () => detailsDialog(wf) },
     { group: "Tabs", icon: "copy", label: "Copy all links", action: () => copyLinks(wf) },
     { group: "Tabs", icon: "divider", label: "Add divider tab…", action: () => addDividerFlow(wf, Math.max(0, (wf.windows || []).length - 1), undefined, false) },
-    { group: "Saving", icon: "history", label: "Backup copies…", action: () => copiesDialog(wf) },
+    { group: "Saving", icon: "history", label: "History…", action: () => versionsDialog(wf) },
     { group: "Tabs", icon: "sort", label: "Sort by title", action: () => send("sortWorkflow", { id: wf.id, by: "title" }) },
     { group: "Tabs", icon: "globe2", label: "Sort by website", action: () => send("sortWorkflow", { id: wf.id, by: "site" }) },
     { group: "Tabs", icon: "dedupe", label: "Remove duplicates", action: async () => {
         const r = await send("dedupeWorkflow", { id: wf.id });
+        if (!r.ok) return toast("Couldn’t remove duplicates: " + r.error);
         toast(r.result ? `Removed ${plural(r.result, "duplicate")}` : "No duplicates found", r.result ? undoAction : null);
       } },
     { group: "Saving", icon: "save", label: wf.autosave !== false ? "Turn autosave off" : "Turn autosave on",
@@ -399,7 +410,7 @@ function cardMenu(anchor, wf) {
         const ok = await confirmDialog(live ? `Close all tabs in “${wf.name}”?` : `Remove all tabs from “${wf.name}”?`,
           live ? "This workflow is open right now, so its tabs will be closed in the browser too." : "The workflow itself stays, just empty.",
           live ? "Close all" : "Remove all", true, wf);
-        if (ok) { await send("clearWorkflow", { id: wf.id }); toast("Tabs moved to History & trash", undoAction); }
+        if (ok) await act("clearWorkflow", { id: wf.id }, "Tabs moved to History & trash", undoAction);
       } },
     { group: "Remove", icon: "trash", label: "Delete workflow", danger: true, action: () => deleteWorkflow(wf) }
   ], { title: wf.name, icon: resolveIcon(wf.icon), color: wf.color, split: true });
@@ -472,8 +483,8 @@ async function newTabDialog(target = LOOSE) {
   const r = await tabDialog({ title: "New tab", target, submit: "Add tab" });
   if (!r) return;
   const dst = r.target === LOOSE ? looseWorkflow() : state.workflows[r.target];
-  await send("addTab", { id: r.target, win: Math.max(0, ((dst && dst.windows) || []).length - 1), url: r.url, name: r.name });
-  toast(r.target === LOOSE ? "Added to Unsorted tabs" : `Added to “${dst ? dst.name : "workflow"}”`);
+  await act("addTab", { id: r.target, win: Math.max(0, ((dst && dst.windows) || []).length - 1), url: r.url, name: r.name },
+    r.target === LOOSE ? "Added to Unsorted tabs" : `Added to “${dst ? dst.name : "workflow"}”`);
 }
 
 async function editTabDialog(wf, wi, ti, t) {
@@ -481,7 +492,7 @@ async function editTabDialog(wf, wi, ti, t) {
   const r = await tabDialog({ title: "Edit tab", name: t.name || t.title || "", url: t.url, submit: "Save",
     text: live ? "This workflow is open – changing the link also changes the real tab." : null });
   if (!r) return;
-  await send("editTab", { id: wf.id, win: wi, idx: ti, name: r.name, url: r.url });
+  await act("editTab", { id: wf.id, win: wi, idx: ti, was: t.url, name: r.name, url: r.url });
 }
 
 // ---------- drag & drop ----------
@@ -526,8 +537,7 @@ function doDrop(to, copy) {
   const from = dragging.from;
   if (!copy && from.id === to.id && from.win === to.win && from.idx === to.idx) return;
   const dst = state.workflows[to.id];
-  send("moveTab", { from, to, copy });
-  if (from.id !== to.id || copy) toast(`${copy ? "Copied" : "Moved"} to “${dst ? dst.name : "workflow"}”`, undoAction);
+  act("moveTab", { from, to, copy }, from.id !== to.id || copy ? `${copy ? "Copied" : "Moved"} to “${dst ? dst.name : "workflow"}”` : "", undoAction);
 }
 
 function attachListDrop(ul) {
@@ -626,6 +636,22 @@ function selectAllInSelected() {
   renderBoard();
 }
 
+// The tabs changed: ticks stay with their tab. One that went to another address keeps its place if nothing else moved.
+function moveSelection(old) {
+  for (const [id, sel] of selection) {
+    const was = (id === LOOSE ? [{ tabs: old.looseTabs }] : (old.workflows[id] || {}).windows) || [];
+    const now = (wfById(id) || {}).windows || [], used = new Set(), to = new Map();
+    for (const k of sel.keys) {
+      const [wi, ti] = k.split(":").map(Number), t = was[wi] && was[wi].tabs[ti];
+      const at = t && findTab(now, wi, ti, t.url, used);
+      if (at) to.set(k, keyOf(at.win, at.idx));
+      else if (t && now[wi] && now[wi].tabs.length === was[wi].tabs.length && !was[wi].tabs.some(x => x.url === now[wi].tabs[ti].url)) to.set(k, k);
+    }
+    sel.keys = new Set(to.values());
+    sel.last = to.get(sel.last) || null;
+  }
+}
+
 // Drop ticked tabs that no longer exist (moved, closed, synced away).
 function pruneSelection() {
   for (const [id, sel] of selection) {
@@ -640,7 +666,8 @@ function pruneSelection() {
 const itemsOf = keys => [...keys].map(k => { const [win, idx] = k.split(":").map(Number); return { win, idx }; })
   .sort((a, b) => a.win - b.win || a.idx - b.idx);
 function selectedGroups() {
-  return [...selection].map(([id, sel]) => ({ wf: wfById(id), items: itemsOf(sel.keys) })).filter(g => g.wf && g.items.length);
+  return [...selection].map(([id, sel]) => ({ wf: wfById(id), items: itemsOf(sel.keys) }))
+    .map(g => g.wf && { ...g, items: g.items.map(it => ({ ...it, was: (tabAt(g.wf, it) || {}).url })) }).filter(g => g && g.items.length);
 }
 const tabAt = (wf, it) => wf.windows && wf.windows[it.win] && wf.windows[it.win].tabs[it.idx];
 
@@ -726,7 +753,7 @@ async function bulkAction(kind, groups = selectedGroups()) {
   }
   if (kind === "open") {
     if (n > 15 && !await confirmDialog(`Open ${n} tabs?`, "Each one opens as a tab in your browser.", "Open")) return;
-    for (const g of groups) for (const it of g.items) await send("focusTab", { id: g.wf.id, win: it.win, idx: it.idx });
+    for (const g of groups) for (const it of g.items) await send("focusTab", { id: g.wf.id, ...it });
     return;
   }
   if (kind === "remove") {
@@ -735,8 +762,9 @@ async function bulkAction(kind, groups = selectedGroups()) {
       live ? "Open workflows close these tabs in the browser too. You can undo this or restore them from the trash."
         : "You can undo this or restore them from the trash in History.", "Remove", true);
     if (!ok) return;
-    for (const g of groups) await send("removeTabs", { id: g.wf.id, items: g.items });
-    toast(`Removed ${plural(n, "tab")}`, undoAction);
+    let failed = null;
+    for (const g of groups) { const r = await send("removeTabs", { id: g.wf.id, items: g.items }); if (!r.ok) failed = r; }
+    if (failed) toast(failed.error || "Some tabs couldn’t be removed"); else toast(`Removed ${plural(n, "tab")}`, undoAction);
   } else {
     let toId = await chooseTarget({
       title: `${kind === "copy" ? "Copy" : "Move"} ${plural(n, "tab")} to…`,
@@ -754,7 +782,8 @@ async function bulkAction(kind, groups = selectedGroups()) {
     let done = 0;
     for (const g of groups) {
       if (g.wf.id === toId && kind === "move") continue;
-      await send("moveTabs", { fromId: g.wf.id, items: g.items, toId, copy: kind === "copy" });
+      const r = await send("moveTabs", { fromId: g.wf.id, items: g.items, toId, copy: kind === "copy" });
+      if (!r.ok) { toast(r.error || "Some tabs couldn’t be moved"); return; }
       done += g.items.length;
     }
     const dst = toId === LOOSE ? "Unsorted tabs" : (state.workflows[toId] ? state.workflows[toId].name : "the new workflow");
@@ -770,7 +799,8 @@ async function multiDrop(toId, win, at, copy) {
   const n = groups.reduce((s, g) => s + g.items.length, 0);
   let toWin = win, pos = at;
   for (const g of groups) {
-    await send("moveTabs", { fromId: g.wf.id, items: g.items, toId, copy, win: toWin, at: pos });
+    const r = await send("moveTabs", { fromId: g.wf.id, items: g.items, toId, copy, win: toWin, at: pos });
+    if (!r.ok) { toast(r.error || "Some tabs couldn’t be moved"); return; }
     if (g.wf.id === toId && !copy) {
       // Where the moved block ends, in the window as it is now, so the next group lands right behind it.
       const wins = g.wf.windows || [];
@@ -823,14 +853,14 @@ function tabMenu(e, wf, wi, ti, t) {
     ], { icon: "checks" });
   }
   const live = isLive(wf);
-  const one = [{ wf, items: [{ win: wi, idx: ti }] }];
+  const one = [{ wf, items: [{ win: wi, idx: ti, was: t.url }] }];
   const dv = isDividerTab(t) ? dividerOf(t.url) : null;
   const picked = isPicked(wf.id, wi, ti);
   openMenuAt(e.clientX, e.clientY, [
-    { icon: "external", group: "This tab", label: live ? "Go to tab" : "Open in a new tab", action: () => send("focusTab", { id: wf.id, win: wi, idx: ti }) },
+    { icon: "external", group: "This tab", label: live ? "Go to tab" : "Open in a new tab", action: () => act("focusTab", { id: wf.id, win: wi, idx: ti, was: t.url }) },
     dv ? { icon: "edit", group: "This tab", label: "Edit divider", action: async () => {
           const r = await dividerDialog({ title: "Edit divider tab", text: dv.text, color: dv.color, kind: "tab" });
-          if (r) send("editDivider", { id: wf.id, win: wi, idx: ti, text: r.text, color: r.color, kind: "tab" });
+          if (r) act("editDivider", { id: wf.id, win: wi, idx: ti, was: t.url, text: r.text, color: r.color, kind: "tab" });
         } }
        : { icon: "edit", group: "This tab", label: "Edit name and link", action: () => editTabDialog(wf, wi, ti, t) },
     dv ? null : { icon: "link", group: "This tab", label: "Copy link", action: () => bulkAction("links", one) },
@@ -838,21 +868,19 @@ function tabMenu(e, wf, wi, ti, t) {
     { icon: "arrow", group: "Organise", label: "Move to…", action: () => bulkAction("move", one) },
     { icon: "copy", group: "Organise", label: "Copy to…", action: () => bulkAction("copy", one) },
     { icon: "dedupe", group: "Organise", label: "Duplicate", action: async () => {
-        await send("moveTab", { from: { id: wf.id, win: wi, idx: ti }, to: { id: wf.id, win: wi, idx: ti + 1 }, copy: true });
-        toast("Duplicated the tab", undoAction);
+        await act("moveTab", { from: { id: wf.id, win: wi, idx: ti, was: t.url }, to: { id: wf.id, win: wi, idx: ti + 1 }, copy: true }, "Duplicated the tab", undoAction);
       } },
     dv ? null : { icon: "divider", group: "Organise", label: "Add a divider above", action: () => addDividerFlow(wf, wi, ti, !t.section) },
     "sep",
     { icon: "pin", group: "This tab", label: t.pinned ? "Unpin tab" : "Pin tab", action: async () => {
-        await send("setTabPinned", { id: wf.id, win: wi, idx: ti, pinned: !t.pinned });
-        toast(t.pinned ? "Unpinned the tab"
+        await act("setTabPinned", { id: wf.id, win: wi, idx: ti, was: t.url, pinned: !t.pinned }, t.pinned ? "Unpinned the tab"
           : settings.keepPinnedTabs && !wf.noPins ? "Pinned – it now stays open in every workflow" : "Pinned the tab", undoAction);
       } },
     { icon: picked ? "close" : "check", group: "This tab", label: picked ? "Deselect" : "Select", hint: "Ctrl+click", action: () => toggleTabSelected(wf, wi, ti, false) },
     n ? { icon: "close", group: "This tab", label: "Deselect all", hint: "Esc", action: clearSelection } : null,
     "sep",
     { icon: "trash", group: "Remove", label: live ? "Close tab" : (wf.id === LOOSE ? "Delete tab" : "Remove from workflow"), danger: true,
-      action: async () => { await send("removeTab", { id: wf.id, win: wi, idx: ti }); toast(dv ? "Removed a divider" : "Removed a tab", undoAction); } }
+      action: () => act("removeTab", { id: wf.id, win: wi, idx: ti, was: t.url }, dv ? "Removed a divider" : "Removed a tab", undoAction) }
   ], { title: dv ? dv.text || "Divider" : shortTitle(t), icon: dv ? "divider" : "globe", color: wf.color });
 }
 
@@ -929,10 +957,10 @@ function renderRow(wf, wi, ti, t, hidden, q) {
         on: { click: async e => {
           e.stopPropagation();
           const r = await dividerDialog({ title: "Edit divider tab", text: dv.text, color: dv.color, kind: "tab" });
-          if (r) send("editDivider", { id: wf.id, win: wi, idx: ti, text: r.text, color: r.color, kind: "tab" });
+          if (r) act("editDivider", { id: wf.id, win: wi, idx: ti, was: t.url, text: r.text, color: r.color, kind: "tab" });
         } } }),
       el("button", { className: "rm", title: live ? "Close this divider" : "Remove divider", html: svgIcon("close", 13),
-        on: { click: async e => { e.stopPropagation(); await send("removeTab", { id: wf.id, win: wi, idx: ti }); toast("Removed a divider", undoAction); } } })
+        on: { click: e => { e.stopPropagation(); act("removeTab", { id: wf.id, win: wi, idx: ti, was: t.url }, "Removed a divider", undoAction); } } })
     ])
   ] : [
     el("span", { className: "tab-num", textContent: ti + 1 }),
@@ -949,9 +977,9 @@ function renderRow(wf, wi, ti, t, hidden, q) {
       el("button", { title: "Add a divider above this tab", html: svgIcon("divider", 13),
         on: { click: e => { e.stopPropagation(); addDividerFlow(wf, wi, ti, !t.section); } } }),
       el("button", { title: live ? "Go to this tab" : "Open in a new tab", html: svgIcon("external", 13),
-        on: { click: e => { e.stopPropagation(); send("focusTab", { id: wf.id, win: wi, idx: ti }); } } }),
+        on: { click: e => { e.stopPropagation(); act("focusTab", { id: wf.id, win: wi, idx: ti, was: t.url }); } } }),
       el("button", { className: "rm", title: live ? "Close this tab" : (wf.id === LOOSE ? "Delete this tab" : "Remove from workflow"), html: svgIcon("close", 13),
-        on: { click: async e => { e.stopPropagation(); await send("removeTab", { id: wf.id, win: wi, idx: ti }); toast("Removed a tab", undoAction); } } })
+        on: { click: e => { e.stopPropagation(); act("removeTab", { id: wf.id, win: wi, idx: ti, was: t.url }, "Removed a tab", undoAction); } } })
     ])
   ]);
   // While tabs are ticked, clicking a row ticks it too; Ctrl/Cmd+click ticks without selecting first.
@@ -961,13 +989,13 @@ function renderRow(wf, wi, ti, t, hidden, q) {
     e.preventDefault();
     toggleTabSelected(wf, wi, ti, e.shiftKey);
   });
-  row.addEventListener("dblclick", () => { if (!selection.size) send("focusTab", { id: wf.id, win: wi, idx: ti }); });
+  row.addEventListener("dblclick", () => { if (!selection.size) act("focusTab", { id: wf.id, win: wi, idx: ti, was: t.url }); });
   row.addEventListener("contextmenu", e => tabMenu(e, wf, wi, ti, t));
   row.addEventListener("dragstart", e => {
     // Dragging a ticked tab drags every ticked tab along with it.
     const n = picked ? selCount() : 0;
     const multi = n > 1;
-    dragging = { from: { id: wf.id, win: wi, idx: ti }, row, multi };
+    dragging = { from: { id: wf.id, win: wi, idx: ti, was: t.url }, row, multi };
     e.dataTransfer.effectAllowed = "copyMove";
     const urls = multi ? selectedGroups().flatMap(g => g.items.map(it => tabAt(g.wf, it))).filter(Boolean).map(x => x.url) : [t.url];
     e.dataTransfer.setData("text/uri-list", urls.join("\r\n"));
@@ -1091,29 +1119,33 @@ function collapseButton(wf, card, isCollapsed) {
 }
 
 async function clearLoose(n) {
-  if (await confirmDialog("Delete all unsorted tabs?", `${plural(n, "tab")} will be removed.`, "Delete", true)) send("clearWorkflow", { id: LOOSE });
+  if (await confirmDialog("Delete all unsorted tabs?", `${plural(n, "tab")} will be removed.`, "Delete", true)) act("clearWorkflow", { id: LOOSE }, "Deleted all unsorted tabs", undoAction);
 }
 
-// The "Add tab" line at the end of a workflow.
+// The "Add tab" line at the end of a workflow. What you're typing survives a redraw of the board (autosave…).
+const addingTab = new Map();        // workflow id -> text in its open "Add tab" field
+let redrawing = false;
 function addTabFoot(wf) {
   const foot = el("div", { className: "card-foot" });
   const slot = el("div", { className: "add-slot" });
-  const showAddLink = () => slot.replaceChildren(el("button", { className: "add-link", html: svgIcon("plus", 14) + "Add tab", on: { click: showAddInput } }));
+  const showAddLink = () => { addingTab.delete(wf.id); slot.replaceChildren(el("button", { className: "add-link", html: svgIcon("plus", 14) + "Add tab", on: { click: () => { showAddInput(); slot.querySelector("input").focus(); } } })); };
   const showAddInput = () => {
-    const input = el("input", { type: "text", placeholder: "Paste a link and press Enter" });
+    const input = el("input", { type: "text", placeholder: "Paste a link and press Enter", value: addingTab.get(wf.id) || "" });
+    addingTab.set(wf.id, input.value);
     const submit = async () => {
       const url = input.value.trim();
       if (!url) return showAddLink();
-      await send("addTab", { id: wf.id, win: Math.max(0, (wf.windows || []).length - 1), url });
-      toast(`Added to “${wf.name}”`);
+      addingTab.delete(wf.id);
+      const r = await act("addTab", { id: wf.id, win: Math.max(0, (wf.windows || []).length - 1), url }, `Added to “${wf.name}”`);
+      if (!r.ok) { addingTab.set(wf.id, url); renderBoard(); }
     };
+    input.addEventListener("input", () => addingTab.set(wf.id, input.value));
     input.addEventListener("keydown", e => { if (e.key === "Enter") submit(); if (e.key === "Escape") showAddLink(); });
-    input.addEventListener("blur", () => { if (!input.value.trim()) showAddLink(); });
+    input.addEventListener("blur", () => { if (!redrawing && !input.value.trim()) showAddLink(); });
     slot.replaceChildren(el("div", { className: "add-tab" }, [input,
       el("button", { className: "btn sm primary", textContent: "Add", on: { mousedown: e => e.preventDefault(), click: submit } })]));
-    input.focus();
   };
-  showAddLink();
+  if (addingTab.has(wf.id)) showAddInput(); else showAddLink();
   foot.append(slot);
   return foot;
 }
@@ -1234,7 +1266,11 @@ function renderBoard() {
     .map(c => [c.dataset.id, c.querySelector(".card-body").scrollTop]).filter(([, y]) => y));
   const pageX = window.scrollX, pageY = window.scrollY;
   const avail = boardAvail();           // measured now: with the new cards in, it would lay out all of them once more
+  const typing = document.activeElement.closest && document.activeElement.closest(".board .add-tab input");
+  const caret = typing && [typing.closest(".card").dataset.id, typing.selectionStart, typing.selectionEnd];
+  redrawing = true;
   board.innerHTML = "";
+  redrawing = false;
   board.removeAttribute("style");
   board.classList.toggle("animate", firstRender);
   firstRender = false;
@@ -1258,6 +1294,10 @@ function renderBoard() {
   }
   for (const c of board.querySelectorAll(".card")) {
     if (scrolls.has(c.dataset.id)) c.querySelector(".card-body").scrollTop = scrolls.get(c.dataset.id);
+  }
+  if (caret) {
+    const input = [...board.querySelectorAll(".add-tab input")].find(i => i.closest(".card").dataset.id === caret[0]);
+    if (input) { input.focus({ preventScroll: true }); input.setSelectionRange(caret[1], caret[2]); }
   }
   if (!canvasMode) window.scrollTo(pageX, pageY);
   const q = query.trim();
@@ -1319,6 +1359,7 @@ const ACCENTS = [
 // ---------- Settings: side menu + pages ----------
 const SETTINGS_PAGES = [
   ["appearance", "Appearance", "brush"],
+  ["popup", "Popup", "layers"],
   ["profiles", "Profiles", "user"],
   ["saving", "Saving", "save"],
   ["switching", "Switching", "switch"],
@@ -1340,6 +1381,8 @@ function openSettingsPage(id) {
 let settingsRenderId = 0;
 let lastSettingsPage = null;
 let settingsQuery = "";
+const popupPreview = () => el("section", { className: "preview popup-preview", "aria-hidden": "true", inert: true }, [
+  el("iframe", { src: "popup.html", tabIndex: -1, title: "" }), el("div", { className: "preview-note", textContent: "Preview of your popup, updates as you change things" })]);
 const setSection = (title, rows) => el("section", { className: "set-section" }, [title ? el("h2", { textContent: title }) : null, ...rows]);
 
 async function renderSettings(samePreview = false) {
@@ -1366,11 +1409,14 @@ async function renderSettings(samePreview = false) {
   // Opening Settings or switching to another page animates; a redraw of the same page (a setting changed) doesn't.
   const switched = !fresh && lastSettingsPage !== page[0];
   lastSettingsPage = page[0];
-  const side = settingsQuery ? null : page[0] === "appearance" ? previewPanel() : page[0] === "profiles" && settings.profilesEnabled ? newProfileForm() : null;
+  const side = settingsQuery ? null : page[0] === "appearance" ? previewPanel() : page[0] === "popup" ? popupPreview() : page[0] === "profiles" && settings.profilesEnabled ? newProfileForm() : null;
+  const panel = el("div", { className: "set-panel" + (fresh ? "" : switched ? " page-in" : " no-anim") },
+    [el("h1", { className: "set-page-title" }, [settingsQuery ? "Search" : page[1], page[3] && !settingsQuery ? el("span", { className: "nav-badge", textContent: page[3] }) : null]), ...content]);
+  // A popup setting changed: the preview follows by itself, drawing it again would flash.
+  if (!fresh && !switched && !settingsQuery && page[0] === "popup" && target.querySelector(".popup-preview")) { target.querySelector(".set-panel").replaceWith(panel); return; }
   target.replaceChildren(el("div", { className: "settings-layout" + (side ? " with-side" : "") }, [
     el("div", { className: "set-side" }, [search, nav]),
-    el("div", { className: "set-panel" + (fresh ? "" : switched ? " page-in" : " no-anim") },
-      [el("h1", { className: "set-page-title" }, [settingsQuery ? "Search" : page[1], page[3] && !settingsQuery ? el("span", { className: "nav-badge", textContent: page[3] }) : null]), ...content]),
+    panel,
     side
   ]));
   if (caret) { const i = $("setSearch"); i.value = caret[0]; i.focus(); try { i.setSelectionRange(caret[1], caret[2]); } catch (_) {} }
@@ -1424,6 +1470,11 @@ const PALETTE_THUMBS = {
     + thumbRect(84, 33, 10, 10, "tb", 3) + thumbRect(98, 36, 34, 4, "t4") + thumbLines(84, 50, 52, 3),
   side: thumbRect(104, 6, 58, 72, "t1", 5) + thumbRect(110, 13, 30, 4, "t4") + thumbRect(110, 24, 6, 6, "tr") + thumbRect(120, 25, 32, 4, "t3")
     + thumbRect(110, 34, 6, 6, "tb") + thumbRect(120, 35, 32, 4, "t4") + thumbLines(124, 45, 30, 3) + [0, 1, 2, 3].map(k => thumbRect(110 + k * 12, 68, 8, 6)).join("")
+};
+const POPUP_THUMBS = {
+  list: thumbRect(50, 6, 72, 72, "t1", 5) + [0, 1, 2, 3].map(k => thumbRect(56, 12 + k * 13, 8, 8, ["tr", "tb", "t3", "t3"][k]) + thumbRect(69, 14 + k * 13, [30, 38, 26, 32][k], 4, "t4")).join("") + thumbRect(56, 66, 28, 7, "ti", 2) + thumbRect(88, 66, 28, 7, "t2", 2),
+  tiles: thumbRect(50, 6, 72, 72, "t1", 5) + thumbRect(56, 12, 60, 24, "ti", 4) + thumbRect(61, 17, 26, 4, "tj") + thumbRect(61, 27, 18, 4, "tj") + [0, 1, 2, 3].map(k => thumbRect(56 + (k % 2) * 31, 40 + (k >> 1) * 17, 29, 14, "t2", 3)).join(""),
+  rail: thumbRect(50, 6, 72, 72, "t1", 5) + ["tr", "tb", "t3", "t3"].map((c, k) => thumbRect(55, 12 + k * 14, 10, 10, c, 3)).join("") + thumbRect(70, 6, 1, 72, "t3", 0) + thumbRect(76, 13, 28, 4, "t4") + thumbLines(76, 25, 38, 4) + thumbRect(76, 66, 40, 7, "ti", 2)
 };
 function thumbCtl(key, options, pics) {
   return el("div", { className: "thumbs", role: "radiogroup" }, options.map(([v, label]) => el("button", { type: "button", role: "radio", className: "thumb" + (settings[key] === v ? " on" : ""),
@@ -1486,6 +1537,22 @@ async function settingsPageContent(id, section) {
         row("Reduce motion", "Your system setting is always respected too", switchCtl("reduceMotion"))
       ])
     ];
+  }
+  if (id === "popup") {
+    const hidden = sortedWorkflows().filter(w => w.hidden);
+    return [section("Look", [
+      row("Style", "How the popup shows your workflows", thumbCtl("popupStyle", [["list", "Compact list"], ["tiles", "Tiles"], ["rail", "Side rail"]], POPUP_THUMBS)),
+      row("Width", null, segText("popupWidth", [[340, "Narrow"], [370, "Normal"], [440, "Wide"]]))
+    ]), section("What it shows", [
+      row("Open workflow first", "The workflow you’re in is always on top", switchCtl("popupOpenFirst")),
+      row("Show its tabs right away", "The tabs of the workflow you’re in are unfolded when the popup opens", switchCtl("popupShowTabs")),
+      row("Websites", "Addresses next to the tabs, and site icons on the tiles", switchCtl("popupSites")),
+      row("Divider button", "Inserts a divider tab after the tab you’re on", switchCtl("popupDivider"))
+    ]), hidden.length ? section("Hidden workflows", hidden.map(w => row(w.name, plural(countTabs(w), "tab"),
+      el("button", { className: "btn sm", textContent: "Show in popup", on: { click: () => act("editWorkflow", { id: w.id, hidden: false }) } })))) : null,
+    section("Shortcut", [row("Open the popup", "Set by the browser, so it’s changed on the browser’s shortcuts page",
+      el("div", { className: "row-btns" }, [el("kbd", { className: "keycap", textContent: await browserShortcut("_execute_action") || "Not set" }),
+        el("button", { className: "btn sm", textContent: "Change", on: { click: () => chrome.tabs.create({ url: "chrome://extensions/shortcuts" }) } })]))])].filter(Boolean);
   }
   if (id === "profiles") return profilesPage(section);
   if (id === "saving") {
@@ -1560,7 +1627,6 @@ async function settingsPageContent(id, section) {
   try { bytes = await chrome.storage.local.getBytesInUse(null); } catch (_) {}
   const version = (chrome.runtime.getManifest && chrome.runtime.getManifest().version) || "";
   const notice = (await chrome.storage.local.get("updateNotice")).updateNotice;
-  const keys = [["Ctrl K", "Command palette"], ["Ctrl Z", "Undo"], ["Alt Shift D", "Insert a divider tab (in any tab)"], ["/", "Search the board"], ["Ctrl + scroll", "Zoom"], ["Esc", "Close / stop selecting"]];
   return [
     section("Tab Workflows", [
       row("Version " + version, `${(bytes / 1024).toFixed(1)} KB stored on this device`,
@@ -1769,7 +1835,7 @@ async function syncPage(section) {
   const out = [];
   if (method !== "off" && syncWaits()) out.push(el("div", { className: "beta-note" }, [el("span", { textContent: syncWaits() })]));
   out.push(el("div", { className: "beta-note" }, [el("span", { className: "beta-badge", textContent: "Beta" }),
-    el("span", { textContent: "Sync between browsers is new and still being tested. Backups and the 3 backup copies per workflow keep you safe if something goes wrong." })]));
+    el("span", { textContent: "Sync between browsers is new and still being tested. Backups and each workflow’s History (⋯) keep you safe if something goes wrong." })]));
   if (syncKicked) {
     const name = (SYNC_METHODS.find(m => m[0] === syncKicked.method) || [, "sync"])[1];
     out.push(section("Removed from sync", [row(`Another browser removed this one from ${name}`,
@@ -2489,7 +2555,7 @@ function fitCanvas() {
 }
 
 function tidyCanvas() {
-  canvas.pos = {};
+  for (const id of Object.keys(canvas.pos)) delete canvas.pos[id];      // the same map: it belongs to the style in use
   renderBoard();
   saveCanvas(true);
   requestAnimationFrame(fitCanvas);
@@ -2855,15 +2921,6 @@ const HIST_ICONS = [[/^(moved|copied|sent)/i, "switch"], [/^deleted/i, "trash"],
   [/^(restored|replace|merge)/i, "undo"], [/^sorted/i, "sort"], [/^(pinned|unpinned)/i, "pin"], [/^(hid|showed)/i, "eye"]];
 const histIcon = label => (HIST_ICONS.find(([re]) => re.test(label)) || [0, "edit"])[1];
 
-function dayName(ts) {
-  const d = new Date(ts), today = new Date(), y = new Date();
-  y.setDate(y.getDate() - 1);
-  if (d.toDateString() === today.toDateString()) return "Today";
-  if (d.toDateString() === y.toDateString()) return "Yesterday";
-  return d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
-}
-const histTime = ts => (dayName(ts) === "Today" ? timeAgo(ts) : new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
-
 let historyRenderId = 0;
 let historyData = null;            // what was read from storage, until it changes: it can be several MB
 // The old list and details slide out and the new ones in, towards the tab you clicked.
@@ -2918,24 +2975,17 @@ async function renderHistory() {
           toast("Recent changes cleared");
         }
       }],
-      items: history.map((h, i) => ({ key: String(h.at), at: h.at, icon: histIcon(h.label), label: h.label, detail: () => {
+      items: history.map(h => ({ key: String(h.at), at: h.at, icon: histIcon(h.label), label: h.label, detail: () => {
         const tabs = (h.tabs || []).map(t => ({ url: t.u, title: t.t }));
-        // What this change deleted, if it's still in the trash.
-        const gone = trash.find(t => t.change === h.at);
         return {
           sub: [timeAgo(h.at), tabs.length ? plural(tabs.length, "tab") : ""], tabs,
           actions: [
-            btn(i ? `Undo ${i + 1} changes` : "Undo this change", "undo", async () => {
-              if (i > 0 && !(await confirmDialog(`Undo ${i + 1} changes?`, `“${h.label}” and the ${plural(i, "change")} after it will be undone.`, "Undo"))) return;
-              // Something may have changed since this list was drawn: find the entry again.
-              const now = (await chrome.storage.local.get("history")).history || [];
-              const r = await send("undoTo", { index: now.findIndex(x => x.at === h.at && x.label === h.label) });
+            btn("Undo this change", "undo", async () => {
+              const r = await send("undoTo", { at: h.at });
               toast(r.ok && r.result ? `Undid: ${r.result}` : "Couldn’t undo");
-            }, "primary"),
-            gone ? btn("Restore only this", "", () => restore(gone)) : null
+            }, "primary")
           ],
-          help: (i ? `Undo goes back to just before this change, so the ${i === 1 ? "newer one" : `${i} newer ones`} marked on the left ${i === 1 ? "is" : "are"} undone too.` : "Undo goes back to just before this change.")
-            + (gone ? " Restore only this brings back what was deleted and keeps everything else as it is now." : "")
+          help: "Only this change is undone. Your other changes, also newer ones, stay as they are."
         };
       } }))
     },
@@ -2996,9 +3046,7 @@ async function renderHistory() {
       day = dayName(x.at);
       list.append(el("div", { className: "hist-day", textContent: day }), box = el("div", { className: "hist-group" }));
     }
-    // Changes: everything newer than the selected one is undone together with it.
-    const marked = histTab === "changes" && i <= selAt;
-    box.append(el("button", { type: "button", className: "hist-item" + (i === selAt ? " sel" : "") + (marked ? " marked" : ""), "aria-pressed": String(i === selAt), on: {
+    box.append(el("button", { type: "button", className: "hist-item" + (i === selAt ? " sel" : ""), "aria-pressed": String(i === selAt), on: {
       click: () => pick(x.key, true),
       keydown: e => {
         const to = e.key === "ArrowDown" ? view.items[i + 1] : e.key === "ArrowUp" ? view.items[i - 1] : null;
@@ -3217,37 +3265,30 @@ function dividerDialog({ title, text = "", color = "grey", kind = "tab", chooseK
   });
 }
 
-// ---------- backup copies of one workflow ----------
-async function copiesDialog(wf) {
+// ---------- ⋯ → History of one workflow (history.js) ----------
+async function versionsDialog(wf) {
   const { wfCopies = {} } = await chrome.storage.local.get("wfCopies");
-  const list = wfCopies[wf.id] || [];
-  const m = $("modal");
-  const done = () => closeModal();
-  const items = list.length ? list.map((c, i) => {
-    const tabs = (c.windows || []).flatMap(w => w.tabs || []);
-    const sample = tabs.filter(t => !isDividerTab(t)).slice(0, 3).map(t => t.name || t.title || hostOf(t.url)).join(", ");
-    return el("div", { className: "backup-item" }, [
-      el("span", { className: "tile sm", html: svgIcon(resolveIcon(c.icon || wf.icon), 15) }),
-      el("div", { className: "set-text" }, [
-        el("div", { className: "set-label", textContent: fmtDate(c.at) + (c.name && c.name !== wf.name ? ` · “${c.name}”` : "") }),
-        el("div", { className: "set-desc", textContent: plural(tabs.length, "tab") + (sample ? " · " + sample + (tabs.length > 3 ? "…" : "") : "") })
-      ]),
-      el("button", { className: "btn sm", html: svgIcon("undo", 14) + "Restore", on: { click: async () => {
-        done();
-        if (!(await confirmDialog(`Restore this copy of “${wf.name}”?`,
-          `Its tabs go back to how they were on ${fmtDate(c.at)}.` + (isLive(wf) ? " It’s open right now, so your real tabs change too." : "") + " The tabs it has now are kept as a backup copy, and you can undo this.", "Restore"))) return;
-        const r = await send("restoreWorkflowCopy", { id: wf.id, index: i });
-        toast(r.ok ? `Restored ${plural(r.result, "tab")}` : "Couldn’t restore: " + r.error, r.ok ? undoAction : null);
-      } } })
-    ]);
-  }) : [el("div", { className: "set-desc", textContent: "No copies yet. A copy is kept the next time this workflow’s tabs change." })];
-  m.innerHTML = "";
-  m.append(el("div", { className: "dialog", role: "dialog", "aria-modal": "true" }, [
-    dialogTitle("Backup copies", "history", wf),
-    el("p", { textContent: `The last 3 earlier versions of “${wf.name}”, kept in this browser. A new copy is taken when its tabs change (at most every 30 minutes – right away when many tabs disappear at once).` }),
-    el("div", { className: "backup-list" }, items),
+  wf = state.workflows[wf.id] || wf;
+  const m = $("modal"), done = () => closeModal();
+  const back = async v => {
+    done();
+    if (isLive(wf) && !(await confirmDialog(`Go back to this version of “${wf.name}”?`,
+      `It had ${plural(v.tabs.length, "tab")}. The workflow is open, so your real tabs change too: tabs that weren’t in it then are closed.`, "Go back", false, wf))) return versionsDialog(wf);
+    await act("restoreWorkflowCopy", { id: wf.id, takenAt: v.at }, `“${wf.name}” is back to ${plural(v.tabs.length, "tab")}`, undoAction);
+  };
+  const add = async t => {
+    const r = await act("addTab", { id: wf.id, win: Math.max(0, (state.workflows[wf.id].windows || []).length - 1), url: t.url, title: t.title, name: t.name, favIconUrl: t.favIconUrl },
+      `Put “${t.name || t.title || t.url}” back`, undoAction);
+    if (r.ok && m.querySelector(".vh-list")) { await load(); versionsDialog(wf); }
+  };
+  const top = m.querySelector(".vh-scroll") ? m.querySelector(".vh-scroll").scrollTop : 0;
+  m.replaceChildren(el("div", { className: "dialog", role: "dialog", "aria-modal": "true" }, [
+    dialogTitle(`History of “${wf.name}”`, "history", wf),
+    el("p", { textContent: "Earlier versions, kept for 30 days in this browser. Going back can be undone." }),
+    el("div", { className: "vh-scroll" }, [versionList(wf, wfCopies[wf.id], { back, add })]),
     el("div", { className: "buttons" }, [el("button", { className: "btn primary", textContent: "Close", on: { click: done } })])
   ]));
+  m.querySelector(".vh-scroll").scrollTop = top;
   m.classList.remove("hidden");
   m.onmousedown = e => { if (e.target === m) done(); };
   m._cancel = done;
@@ -3588,9 +3629,13 @@ async function load() {
     data.collapsed.forEach(id => collapsed.add(id));
     writeLocal("tm-collapsed", data.collapsed);
   } else if (collapsed.size) chrome.storage.local.set({ collapsed: [...collapsed] });
+  const old = state;
   state = { workflows: data.workflows || {}, activeWorkflowId: data.activeWorkflowId || null,
             looseTabs: data.looseTabs || [], openWindows: data.openWindows || {},
             pinnedTabs: (data.pinnedTabs && data.pinnedTabs.tabs) || [] };
+  const hiddenIds = s => Object.values(s.workflows).filter(w => w.hidden).map(w => w.id).join();
+  if (settingsPage === "popup" && hiddenIds(old) !== hiddenIds(state) && !$("settingsView").classList.contains("hidden")) renderSettings();
+  moveSelection(old);
   refreshTagFilter();
   renderBoard();
   if (!canvasLoaded && settings.display !== "canvas") loadCanvas();   // ready before you switch to Canvas, so that can be animated
@@ -3830,8 +3875,8 @@ function showWelcome() {
       point("folder", "Workflows", "A workflow is a set of tabs – work, school, a project. Your open tabs are your first one."),
       point("save", "Autosave", "Every change to your tabs is saved into the workflow you’re in. “Save current” in the popup saves right away."),
       point("switch", "Switching", "Open another workflow from the popup or here. Your tabs are saved, closed and the other workflow’s tabs open."),
-      point("divider", "Dividers", "Split your tab strip with named, coloured divider tabs (Alt+Shift+D). They sleep, so they cost almost no memory."),
-      point("cloud", "Sync & backups", "Sync between Chrome, Helium, Brave… in Settings → Sync. Backups and 3 copies per workflow keep you safe."),
+      point("divider", "Dividers", "Split your tab strip with named, coloured divider tabs (Ctrl+Shift+D). They sleep, so they cost almost no memory."),
+      point("cloud", "Sync & backups", "Sync between Chrome, Helium, Brave… in Settings → Sync. Backups, and the History of every workflow (⋯), keep you safe."),
       point("command", "Shortcuts", "Ctrl+Shift+K opens the command palette on any website, Ctrl+K here opens it in the Session Manager, Ctrl+Z undoes.")
     ]),
     el("div", { className: "buttons" }, [el("button", { className: "btn primary", textContent: "Get started", on: { click: done } })])

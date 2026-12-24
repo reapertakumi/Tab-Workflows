@@ -121,3 +121,24 @@
 ::view-transition { pointer-events: none; }
 ::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
 :root[data-vt="layout"] body { overflow-x: clip; }
+
+/* ⋯ → History of one workflow (history.js) */
+.vh-list { font-size: 13px; }
+.vh-day { padding: 12px 0 6px; font-weight: 600; color: var(--muted); }
+.vh-day:first-child { padding-top: 2px; }
+.vh-item { padding: 10px 0; border-top: 1px solid var(--border); }
+.vh-head { display: flex; align-items: center; gap: 10px; }
+.vh-text { flex: 1; min-width: 0; }
+.vh-what { font-weight: 600; }
+.vh-when { font-size: 12px; color: var(--muted); }
+.vh-back { flex: none; height: 28px; padding: 0 11px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface); color: var(--fg); font: inherit; font-size: 12px; font-weight: 550; cursor: pointer; }
+.vh-back:hover { background: var(--hover); }
+.vh-tabs { list-style: none; margin: 6px 0 0; padding: 0; }
+.vh-tabs li { display: flex; align-items: center; gap: 9px; height: 26px; font-size: 12.5px; }
+.vh-tabs img, .vh-tabs .fav { width: 16px; height: 16px; border-radius: 4px; flex: none; display: grid; place-items: center; }
+.vh-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vh-add, .vh-more { flex: none; padding: 2px 6px; border: none; border-radius: 5px; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.vh-more { margin-left: 19px; }
+.vh-add:hover, .vh-more:hover { background: var(--hover); color: var(--fg); }
+.vh-note { font-size: 12px; color: var(--muted); }
+.vh-empty { padding: 18px 0; color: var(--muted); }

@@ -4,7 +4,7 @@
 //   on a link:  "Save link to ▸ <workflow>" – saves the link into the workflow
 // Each lists every workflow plus Unsorted tabs. The page / link is added at the end of the workflow's
 // first window. Undo works like any other change.
-// Loaded by background.js (uses loadState, addTab, pushHistory, enqueue, ownerOf, settings, LOOSE …).
+// Loaded by background.js (uses loadState, addTab, withHistory, enqueue, ownerOf, settings, LOOSE …).
 
 const MENU_SEND = "tw-send";
 const MENU_COPY = "tw-copy";
@@ -44,15 +44,15 @@ async function buildContextMenus() {
 }
 
 // A short ✓ (or •) on the toolbar icon so you know it worked without opening anything.
-let badgeTimer = null;
+const badgeTimers = new Map();     // per tab: a badge on one tab doesn't keep another's from going away
 function flashBadge(text, color, tabId) {
   const a = chrome.action;
   if (!a) return;
   const opts = tabId !== undefined ? { tabId } : {};
   a.setBadgeBackgroundColor({ ...opts, color }).catch(() => {});
   a.setBadgeText({ ...opts, text }).catch(() => {});
-  clearTimeout(badgeTimer);
-  badgeTimer = setTimeout(() => a.setBadgeText({ ...opts, text: "" }).catch(() => {}), 1800);
+  clearTimeout(badgeTimers.get(tabId));
+  badgeTimers.set(tabId, setTimeout(() => { badgeTimers.delete(tabId); a.setBadgeText({ ...opts, text: "" }).catch(() => {}); }, 1800));
 }
 
 // Close the tab you sent away. If it's the last tab of its window, a New Tab takes its place first,
@@ -84,12 +84,11 @@ async function sendToWorkflow(info, tab) {
   }
 
   const histTab = { url, title: isLink ? (info.linkText || info.selectionText || "") : (tab && tab.title) || "" };
-  await pushHistory({ label: `${isLink ? "Saved the link" : move ? "Sent" : "Copied"} “${tabTitle(histTab)}” to “${wf.name}”`, tabs: histTabs([histTab]) });
-  await addTab({
+  await withHistory({ label: `${isLink ? "Saved the link" : move ? "Sent" : "Copied"} “${tabTitle(histTab)}” to “${wf.name}”`, tabs: histTabs([histTab]) }, () => addTab({
     id, win: 0, url,
     title: isLink ? (info.linkText || info.selectionText || "") : (tab && tab.title) || "",
     favIconUrl: !isLink && tab ? tab.favIconUrl || "" : ""
-  });
+  }));
   if (move && tabId !== undefined) {
     await closeSentTab(tab);
     flashBadge("✓", "#1f9d55");            // the tab is gone, so show it on every tab
