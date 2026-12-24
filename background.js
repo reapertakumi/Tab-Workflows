@@ -456,7 +456,7 @@ async function reconcileWindows() {
   if (s.switchMode !== "windows") { await chrome.storage.local.set({ openWindows: {} }); return; }
   const { workflows, activeWorkflowId } = await loadState();
   const wins = await readWindows();
-  const map = {};
+  const map = {}, update = { openWindows: map };
   for (const w of wins) {
     const urls = new Set(w.tabs.map(t => t.url));
     let best = null, score = 0;
@@ -470,9 +470,28 @@ async function reconcileWindows() {
     }
     if (best && score >= 0.5) map[w.windowId] = best;
   }
-  // The workflow you're in was found, so the windows left over aren't part of it.
-  if (Object.values(map).includes(activeWorkflowId)) for (const w of wins) if (!map[w.windowId]) map[w.windowId] = NO_WF;
-  await chrome.storage.local.set({ openWindows: map });
+  // The windows left over aren't in a workflow, and neither are you if the workflow you were in isn't open any more.
+  if (activeWorkflowId) {
+    for (const w of wins) if (!map[w.windowId]) map[w.windowId] = NO_WF;
+    if (!Object.values(map).includes(activeWorkflowId)) {
+      const here = map[(wins.find(w => w.focused) || {}).windowId];
+      update.activeWorkflowId = here && here !== NO_WF ? here : null;
+    }
+  }
+  await chrome.storage.local.set(update);
+}
+
+// The browser can start without the tabs you had (its "On startup" setting). Then you're not in your last workflow:
+// autosave would replace its tabs with the start page. It's still the one if at least half of the tabs that were open
+// last time, or that are saved in it, are open.
+async function leaveUnlessRestored() {
+  const { workflows = {}, activeWorkflowId, currentSession } = await chrome.storage.local.get(["workflows", "activeWorkflowId", "currentSession"]);
+  if (settings.switchMode === "windows" || !workflows[activeWorkflowId]) return;
+  const open = new Set((await readWindows()).flatMap(w => w.tabs.map(t => t.url)));
+  const back = tabs => !tabs.length || tabs.filter(t => open.has(t.url)).length >= tabs.length / 2;
+  if (!back(tabsOf(workflows[activeWorkflowId])) && !(tabCount(currentSession) && back(tabsOf(currentSession)))) {
+    await chrome.storage.local.set({ activeWorkflowId: null });
+  }
 }
 
 chrome.runtime.onInstalled.addListener(details => enqueue(async () => {
@@ -481,14 +500,12 @@ chrome.runtime.onInstalled.addListener(details => enqueue(async () => {
   if (details && details.reason === "install") {
     await chrome.storage.local.set({ showWelcome: true });
     openManager({}).catch(() => {});
-  }
-  await reconcileWindows();
-  // Brand-new install: the tabs you have open become your first workflow, "Current".
-  if (details && details.reason === "install") {
+    await reconcileWindows();
+    // Brand-new install: the tabs you have open become your first workflow, "Current".
     const { workflows = {} } = await chrome.storage.local.get("workflows");
     if (!Object.keys(workflows).length) await saveAsWorkflow({ name: "Current", icon: "folder" });
-  }
-  await saveNow();
+    await saveNow();
+  } else scheduleSave();       // an update: the windows are the same as before (after a browser start, onStartup matches them)
 }));
 // Autosave waits until the restored windows are matched to their profile and workflow again.
 chrome.runtime.onStartup.addListener(() => { pinsSettled = false; pauseAutosave(); });
@@ -499,17 +516,17 @@ chrome.runtime.onStartup.addListener(() => enqueue(async () => {
     pinsSettled = true;
     await reconcileWindowProfiles();
     await reconcileWindows();
+    await leaveUnlessRestored();
   } finally { resumeAutosave(); }
   const s = await getSettings();
-  if (AUTO_SYNC_METHODS.includes(s.syncMethod) && s.syncApplyOnStartup) {
-    // Pick up what other browsers changed while this one was closed and apply it to the open tabs.
-    await multiSyncNow();
-    await saveNow();
-  } else {
-    // The tabs you start with are the newest version of their workflow.
-    await saveNow({ stamp: AUTO_SYNC_METHODS.includes(s.syncMethod) });
-  }
-  await autoBackup();
+  const auto = AUTO_SYNC_METHODS.includes(s.syncMethod);
+  if (auto && s.syncApplyOnStartup) return true;
+  // The tabs you start with are the newest version of their workflow.
+  await saveNow({ stamp: auto });
+}).then(async sync => {
+  // Pick up what other browsers changed while this one was closed and apply it to the open tabs.
+  if (sync) { await multiSyncNow(); await enqueue(() => saveNow()); }
+  await enqueue(autoBackup);
 }));
 
 // The browser restores its tabs a moment after start: wait until the tab count stops changing (max ~10 s).
@@ -891,9 +908,20 @@ async function withSwitching(fn) {
 
 // While the tabs are swapped no workflow is active: if the browser stops halfway, the workflow you leave
 // isn't overwritten with half-switched tabs.
-async function leaveActive(id) {
+async function leaveActive(id, swap) {
   leavingId = id;
+  const before = (await chrome.tabs.query({})).map(t => t.id);
   await chrome.storage.local.set({ activeWorkflowId: null });
+  try { await swap(); }
+  catch (e) {
+    // Nothing closed yet: take back what opened, and you're still in the workflow you were in.
+    const now = (await chrome.tabs.query({})).map(t => t.id), same = new Set(before.map(currentTabId));
+    if ([...same].every(t => now.includes(t))) {
+      await chrome.tabs.remove(now.filter(t => !same.has(t))).catch(() => {});
+      await chrome.storage.local.set({ activeWorkflowId: id });
+    }
+    throw e;
+  } finally { leavingId = null; }
 }
 
 // Every tab has a real address (not blank / still being created) – at least 0.8 s, at most 6 s.
@@ -1038,6 +1066,7 @@ async function openWorkflow({ id, pinned }) {
   let target = workflows[id];
   if (!target || id === LOOSE) throw new Error("Workflow not found");
   const s = await getSettings();
+  if (id === activeWorkflowId && s.switchMode !== "windows") return;      // you're in it already: opening it again would close its tabs
   let extraPins = [];
   if (s.keepPinnedTabs && pinnedTabsIn(target).length) {
     const how = ["pin", "unpin", "remove"].includes(pinned) ? pinned : (s.pinnedOnOpen !== "ask" ? s.pinnedOnOpen : "pin");
@@ -1075,8 +1104,7 @@ async function openWorkflow({ id, pinned }) {
   await saveNow(); // save what is open right now (each workflow only if its autosave is on)
   const plan = pinSwitchPlan(workflows[activeWorkflowId], target);
   await withSwitching(async () => {
-    await leaveActive(activeWorkflowId);
-    await replaceAllTabs(target.windows, plan.keep);
+    await leaveActive(activeWorkflowId, () => replaceAllTabs(target.windows, plan.keep));
     if (plan.restore) await restoreSharedPins();
     if (extraPins.length) {
       const wins = await ownWindows();
@@ -1112,8 +1140,7 @@ async function createWorkflow({ name, icon, save = { mode: "none" } }) {
   await withSwitching(async () => {
     if (windowsMode) await openInNewWindows(id, null); // a new window with one empty tab
     else {
-      await leaveActive(activeWorkflowId);
-      await replaceAllTabs(null, plan.keep);            // closes everything, leaves one empty tab
+      await leaveActive(activeWorkflowId, () => replaceAllTabs(null, plan.keep));     // closes everything, leaves one empty tab
       if (plan.restore) await restoreSharedPins();
     }
     const { workflows } = await loadState();
@@ -1250,6 +1277,16 @@ async function removeTabs({ id, items = [] }) {
   return items.length;
 }
 
+// The same change for several workflows (ticked tabs), as one entry in History.
+const SEVERAL = { removeTabs, moveTabs };
+async function several({ type, list = [] }) {
+  if (!Object.hasOwn(SEVERAL, type)) throw new Error("Unknown change");
+  let n = 0, failed = null;
+  for (const p of list) try { n += await SEVERAL[type](await relocate(p)) || 0; } catch (e) { failed = e; }
+  if (failed) throw failed;
+  return n;
+}
+
 async function removeTab({ id, win, idx, trash = true }) {
   const { workflows } = await loadState();
   const wf = workflows[id];
@@ -1269,7 +1306,7 @@ async function removeTab({ id, win, idx, trash = true }) {
   if (liveTab) await closeLiveTabs([liveTab.id], layout);
 }
 
-async function addTab({ id, win = 0, url, name = "", title = "", favIconUrl = "" }) {
+async function addTab({ id, win = 0, url, name = "", title = "", favIconUrl = "", pinned = false, section }) {
   url = normalizeUrl(url);
   if (!url) return;
   const { workflows } = await loadState();
@@ -1279,16 +1316,19 @@ async function addTab({ id, win = 0, url, name = "", title = "", favIconUrl = ""
   const wi = Math.min(win, wf.windows.length);
   if (!wf.windows[wi]) wf.windows[wi] = { tabs: [], activeIndex: 0 };
   if (!title) { title = url; try { title = new URL(url).hostname || url; } catch (_) {} }
-  const tab = { url, title: String(title), pinned: false, favIconUrl: /^(https?:|data:)/.test(favIconUrl) ? favIconUrl : "" };
+  const tab = { url, title: String(title), pinned: !!pinned, favIconUrl: /^(https?:|data:)/.test(favIconUrl) ? favIconUrl : "" };
   if (name && name.trim()) tab.name = name.trim();
-  wf.windows[wi].tabs.push(tab);
+  if (section) tab.section = section;
+  const w = wf.windows[wi], front = w.tabs.filter(t => t.pinned).length;       // pinned tabs are always in front
+  if (pinned && w.tabs.length && (w.activeIndex || 0) >= front) w.activeIndex = (w.activeIndex || 0) + 1;
+  w.tabs.splice(pinned ? front : w.tabs.length, 0, tab);
   wf.savedAt = Date.now();
   const layout = await liveLayoutFor(id);
   await persist({ workflows });
 
   if (layout) {
     const lw = layout[wi];
-    if (lw) await chrome.tabs.create({ windowId: lw.windowId, url, active: false }).catch(() => {});
+    if (lw) await chrome.tabs.create({ windowId: lw.windowId, url, pinned: !!pinned, active: false }).catch(() => {});
     else {
       const w2 = await chrome.windows.create({ url, focused: false }).catch(() => null);
       if (w2) await mapWindow(w2.id, id);
@@ -1474,16 +1514,24 @@ async function dedupeWorkflow({ id }) {
   const closeIds = [];
   let removed = 0;
   wf.windows.forEach((w, wi) => {
-    const keep = [];
+    const keep = [], shown = w.tabs[w.activeIndex || 0];
+    let label = null;                                            // of a tab that goes: it moves to the next one
     w.tabs.forEach((t, i) => {
       const k = dupKey(t.url);
       if (k && seen.has(k)) {
         removed++;
+        label = t.section || label;
         const lt = liveAt(layout, wi, i, t);
         if (lt) closeIds.push(lt.id);
-      } else { seen.add(k); keep.push(t); }
+      } else {
+        seen.add(k);
+        if (label && !t.section) t.section = label;
+        label = null;
+        keep.push(t);
+      }
     });
     w.tabs = keep;
+    w.activeIndex = Math.max(0, keep.includes(shown) ? keep.indexOf(shown) : keep.findIndex(t => shown && dupKey(t.url) === dupKey(shown.url)));
   });
   wf.windows = wf.windows.filter(w => w.tabs.length);
   wf.windows.forEach(fixActive);
@@ -1563,7 +1611,7 @@ async function openManager({ view } = {}) {
 const handlers = {
   saveAsWorkflow, saveIntoWorkflow, editWorkflow, reorderWorkflow, setAutosave, deleteWorkflow,
   openWorkflow, createWorkflow, createEmptyWorkflow,
-  moveTab, moveTabs, removeTab, removeTabs, addTab, editTab, focusTab, setTabPinned, setNoPins, focusPinned, unpinShared, closeShared, sortWorkflow, dedupeWorkflow, clearWorkflow,
+  moveTab, moveTabs, removeTab, removeTabs, several, addTab, editTab, focusTab, setTabPinned, setNoPins, focusPinned, unpinShared, closeShared, sortWorkflow, dedupeWorkflow, clearWorkflow,
   createProfile, editProfile, deleteProfile, switchProfile,
   importWorkflows, clearAllData, openManager, saveCurrent,
   addDivider, editDivider, removeLabel, insertDividerTab, restoreWorkflowCopy, managerAction,
@@ -1580,6 +1628,7 @@ const handlers = {
 // Pages name a tab by its place and the link it showed there (`was`). Look it up as things are now: a tab may have been
 // closed, opened or moved since the page was drawn, and another tab must never be hit instead.
 async function relocate(p) {
+  if (Array.isArray(p.list)) { await saveNow(); return p; }     // `several` looks them up one by one
   const many = Array.isArray(p.items) && p.items.some(it => it.was);
   const one = p.was ? p : p.from && p.from.was ? p.from : null;
   if (!many && !one) return p;
@@ -1598,6 +1647,9 @@ async function relocate(p) {
   return one === p ? { ...p, ...at } : { ...p, from: { ...p.from, ...at } };
 }
 
+// These wait for a server, so they don't run in the queue: a slow one would hold up saving and switching.
+const OWN_LANE = new Set(["multiSyncNow", "listRemoteBackups"]);
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const fn = msg && Object.hasOwn(handlers, msg.type) ? handlers[msg.type] : null;
   if (msg && msg.type === "siteIcon") {      // only reads, so it doesn't wait in line
@@ -1605,12 +1657,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (!fn) return false;
-  enqueue(async () => {
+  // `change`: the History entry this made (if any), so "Undo" in a message undoes exactly that.
+  const work = OWN_LANE.has(msg.type) ? fn(msg.payload || {}).then(result => ({ result })) : enqueue(async () => {
     const p = await relocate(msg.payload || {});
+    lastChange = 0;
     // Remember how things were, so this change can be undone.
-    return UNDOABLE.has(msg.type) ? withHistory(await undoLabel(msg.type, p), () => fn(p)) : fn(p);
-  })
-    .then(result => sendResponse({ ok: true, result }))
+    const result = await (UNDOABLE.has(msg.type) ? withHistory(await undoLabel(msg.type, p), () => fn(p)) : fn(p));
+    return { result, change: lastChange };
+  });
+  work.then(r => sendResponse({ ok: true, ...r }))
     .catch(err => sendResponse({ ok: false, error: String((err && err.message) || err) }));
   return true; // async response
 });

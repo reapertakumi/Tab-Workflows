@@ -44,7 +44,7 @@ function send(type, payload = {}) {
 async function act(type, payload, msg, action) {
   const r = await send(type, payload);
   if (!r.ok) toast(r.error || "That didn’t work – try again");
-  else if (msg) toast(msg, action);
+  else if (msg) toast(msg, action === undoAction ? undoOf(r) : action);
   return r;
 }
 
@@ -306,7 +306,11 @@ async function editWorkflow(wf) {
 }
 
 async function openWorkflow(wf) {
-  if (isActive(wf)) { send("openWorkflow", { id: wf.id }); return; }
+  if (isActive(wf)) {
+    if (settings.switchMode === "windows") act("openWorkflow", { id: wf.id });       // shows its window
+    else toast(`You’re already in “${wf.name}”`);
+    return;
+  }
   const { currentSession = null } = await chrome.storage.local.get("currentSession");
   const notice = switchNotice({ ...state, currentSession }, settings, wf);
   if (settings.confirmSwitch || notice.risky) {
@@ -389,7 +393,7 @@ function cardMenu(anchor, wf) {
     { group: "Tabs", icon: "dedupe", label: "Remove duplicates", action: async () => {
         const r = await send("dedupeWorkflow", { id: wf.id });
         if (!r.ok) return toast("Couldn’t remove duplicates: " + r.error);
-        toast(r.result ? `Removed ${plural(r.result, "duplicate")}` : "No duplicates found", r.result ? undoAction : null);
+        toast(r.result ? `Removed ${plural(r.result, "duplicate")}` : "No duplicates found", undoOf(r));
       } },
     { group: "Saving", icon: "save", label: wf.autosave !== false ? "Turn autosave off" : "Turn autosave on",
       action: () => send("setAutosave", { id: wf.id, value: wf.autosave === false }) },
@@ -737,6 +741,9 @@ function chooseTarget({ title, text, excludeId }) {
   });
 }
 
+// The same change for the ticked tabs of one or more workflows: one entry in History, so one Undo.
+const sendGroups = (type, list, msg) => (list.length === 1 ? act(type, list[0], msg, undoAction) : act("several", { type, list }, msg, undoAction));
+
 // kind: move | copy | remove | open | links. groups: [{ wf, items: [{ win, idx }] }] – the ticked tabs by default.
 async function bulkAction(kind, groups = selectedGroups()) {
   const n = groups.reduce((s, g) => s + g.items.length, 0);
@@ -762,9 +769,7 @@ async function bulkAction(kind, groups = selectedGroups()) {
       live ? "Open workflows close these tabs in the browser too. You can undo this or restore them from the trash."
         : "You can undo this or restore them from the trash in History.", "Remove", true);
     if (!ok) return;
-    let failed = null;
-    for (const g of groups) { const r = await send("removeTabs", { id: g.wf.id, items: g.items }); if (!r.ok) failed = r; }
-    if (failed) toast(failed.error || "Some tabs couldn’t be removed"); else toast(`Removed ${plural(n, "tab")}`, undoAction);
+    await sendGroups("removeTabs", groups.map(g => ({ id: g.wf.id, items: g.items })), `Removed ${plural(n, "tab")}`);
   } else {
     let toId = await chooseTarget({
       title: `${kind === "copy" ? "Copy" : "Move"} ${plural(n, "tab")} to…`,
@@ -779,15 +784,11 @@ async function bulkAction(kind, groups = selectedGroups()) {
       if (!res.ok) return toast("Couldn’t create the workflow");
       toId = res.result;
     }
-    let done = 0;
-    for (const g of groups) {
-      if (g.wf.id === toId && kind === "move") continue;
-      const r = await send("moveTabs", { fromId: g.wf.id, items: g.items, toId, copy: kind === "copy" });
-      if (!r.ok) { toast(r.error || "Some tabs couldn’t be moved"); return; }
-      done += g.items.length;
-    }
+    const from = groups.filter(g => g.wf.id !== toId || kind === "copy");
+    const done = from.reduce((s, g) => s + g.items.length, 0);
     const dst = toId === LOOSE ? "Unsorted tabs" : (state.workflows[toId] ? state.workflows[toId].name : "the new workflow");
-    toast(`${kind === "copy" ? "Copied" : "Moved"} ${plural(done, "tab")} to “${dst}”`, undoAction);
+    const r = await sendGroups("moveTabs", from.map(g => ({ fromId: g.wf.id, items: g.items, toId, copy: kind === "copy" })), `${kind === "copy" ? "Copied" : "Moved"} ${plural(done, "tab")} to “${dst}”`);
+    if (!r.ok) return;
   }
   if (fromSelection) { selection.clear(); renderBoard(); }
 }
@@ -798,9 +799,9 @@ async function multiDrop(toId, win, at, copy) {
   const groups = selectedGroups().sort((a, b) => (b.wf.id === toId) - (a.wf.id === toId));
   const n = groups.reduce((s, g) => s + g.items.length, 0);
   let toWin = win, pos = at;
+  const list = [];
   for (const g of groups) {
-    const r = await send("moveTabs", { fromId: g.wf.id, items: g.items, toId, copy, win: toWin, at: pos });
-    if (!r.ok) { toast(r.error || "Some tabs couldn’t be moved"); return; }
+    list.push({ fromId: g.wf.id, items: g.items, toId, copy, win: toWin, at: pos });
     if (g.wf.id === toId && !copy) {
       // Where the moved block ends, in the window as it is now, so the next group lands right behind it.
       const wins = g.wf.windows || [];
@@ -814,7 +815,8 @@ async function multiDrop(toId, win, at, copy) {
   }
   const dst = wfById(toId);
   const same = groups.length === 1 && groups[0].wf.id === toId && !copy;
-  toast(same ? `Moved ${plural(n, "tab")}` : `${copy ? "Copied" : "Moved"} ${plural(n, "tab")} to “${dst ? dst.name : "workflow"}”`, undoAction);
+  const r = await sendGroups("moveTabs", list, same ? `Moved ${plural(n, "tab")}` : `${copy ? "Copied" : "Moved"} ${plural(n, "tab")} to “${dst ? dst.name : "workflow"}”`);
+  if (!r.ok) return;
   selection.clear();
   renderBoard();
 }
@@ -1474,7 +1476,8 @@ const PALETTE_THUMBS = {
 const POPUP_THUMBS = {
   list: thumbRect(50, 6, 72, 72, "t1", 5) + [0, 1, 2, 3].map(k => thumbRect(56, 12 + k * 13, 8, 8, ["tr", "tb", "t3", "t3"][k]) + thumbRect(69, 14 + k * 13, [30, 38, 26, 32][k], 4, "t4")).join("") + thumbRect(56, 66, 28, 7, "ti", 2) + thumbRect(88, 66, 28, 7, "t2", 2),
   tiles: thumbRect(50, 6, 72, 72, "t1", 5) + thumbRect(56, 12, 60, 24, "ti", 4) + thumbRect(61, 17, 26, 4, "tj") + thumbRect(61, 27, 18, 4, "tj") + [0, 1, 2, 3].map(k => thumbRect(56 + (k % 2) * 31, 40 + (k >> 1) * 17, 29, 14, "t2", 3)).join(""),
-  rail: thumbRect(50, 6, 72, 72, "t1", 5) + ["tr", "tb", "t3", "t3"].map((c, k) => thumbRect(55, 12 + k * 14, 10, 10, c, 3)).join("") + thumbRect(70, 6, 1, 72, "t3", 0) + thumbRect(76, 13, 28, 4, "t4") + thumbLines(76, 25, 38, 4) + thumbRect(76, 66, 40, 7, "ti", 2)
+  rail: thumbRect(50, 6, 72, 72, "t1", 5) + ["tr", "tb", "t3", "t3"].map((c, k) => thumbRect(55, 12 + k * 14, 10, 10, c, 3)).join("") + thumbRect(70, 6, 1, 72, "t3", 0) + thumbRect(76, 13, 28, 4, "t4") + thumbLines(76, 25, 38, 4) + thumbRect(76, 66, 40, 7, "ti", 2),
+  search: thumbRect(50, 6, 72, 72, "t1", 5) + thumbRect(57, 12, 6, 6, "t4", 3) + thumbRect(68, 13, 30, 4, "t3") + thumbRect(50, 23, 72, 1, "t3", 0) + [0, 1, 2, 3].map(k => thumbRect(57, 29 + k * 12, 6, 6, ["tr", "tb", "t3", "t3"][k]) + thumbRect(68, 30 + k * 12, [26, 32, 20, 28][k], 4, "t4") + (k ? thumbRect(109, 29 + k * 12, 6, 6, "t2") : "")).join("")
 };
 function thumbCtl(key, options, pics) {
   return el("div", { className: "thumbs", role: "radiogroup" }, options.map(([v, label]) => el("button", { type: "button", role: "radio", className: "thumb" + (settings[key] === v ? " on" : ""),
@@ -1541,7 +1544,7 @@ async function settingsPageContent(id, section) {
   if (id === "popup") {
     const hidden = sortedWorkflows().filter(w => w.hidden);
     return [section("Look", [
-      row("Style", "How the popup shows your workflows", thumbCtl("popupStyle", [["list", "Compact list"], ["tiles", "Tiles"], ["rail", "Side rail"]], POPUP_THUMBS)),
+      row("Style", "How the popup shows your workflows", thumbCtl("popupStyle", [["list", "Compact list"], ["tiles", "Tiles"], ["rail", "Side rail"], ["search", "Search first"]], POPUP_THUMBS)),
       row("Width", null, segText("popupWidth", [[340, "Narrow"], [370, "Normal"], [440, "Wide"]]))
     ]), section("What it shows", [
       row("Open workflow first", "The workflow you’re in is always on top", switchCtl("popupOpenFirst")),
@@ -1595,8 +1598,7 @@ async function settingsPageContent(id, section) {
     const exportBtn = el("button", { className: "btn sm", html: svgIcon("download", 14) + "Export all", on: { click: exportAll } });
     const wipeBtn = el("button", { className: "btn sm danger", html: svgIcon("trash", 14) + "Delete all", on: { click: async () => {
       if (await confirmDialog(manyProfiles() ? `Delete all workflows in “${activeProfile().name}”?` : "Delete all workflows?", "Every saved workflow and the session backup will be removed. Your open tabs stay open." + (manyProfiles() ? " Your other profiles aren’t touched." : ""), "Delete everything", true)) {
-        await send("clearAllData");
-        toast("All workflows deleted", undoAction);
+        await act("clearAllData", {}, "All workflows deleted", undoAction);
       }
     } } });
     return [
@@ -1802,7 +1804,7 @@ async function afterConnect(what) {
 // Check a GitHub token before saving it. "" when it works, else what's wrong.
 async function testGistToken(token) {
   try {
-    const r = await fetch("https://api.github.com/gists?per_page=1", { headers: { Authorization: "token " + token, Accept: "application/vnd.github+json" }, cache: "no-store" });
+    const r = await netFetch("https://api.github.com/gists?per_page=1", { headers: { Authorization: "token " + token, Accept: "application/vnd.github+json" }, cache: "no-store" });
     if (r.status === 401) return "That GitHub token isn’t valid – create a new one.";
     if (r.status === 403) return "That token may not use gists – tick “gist” when you create it.";
     return r.ok ? "" : `GitHub answered with error ${r.status}.`;
@@ -1937,7 +1939,7 @@ async function syncPage(section) {
       "Your passphrase is never stored – only hashes of it and the encryption key made from it, which can’t be exported." + " Your " + (method === "gist" ? "GitHub token and gist id are" : method === "webdav" ? "WebDAV folder address, username and app password are" : method === "server" ? "server address is" : "folder name is") + " encrypted in this browser with a key that can’t be exported – they’re only decrypted while syncing.",
       "Each workflow keeps whichever version was changed most recently. Deleting a workflow deletes it everywhere.",
       method === "folder" ? null : "A workflow that’s open in this browser follows changes made in another browser: its real tabs are closed, opened or moved to match.",
-      "Unsorted tabs are combined: a tab removed in one browser can come back from another.",
+      "Unsorted tabs are combined. One you delete here is also deleted in your other browsers.",
       method === "folder" ? null : "The first time you connect, Chrome asks to let Tab Workflows reach that address – it’s needed to send and fetch the encrypted file."
     ].filter(Boolean).map(t => el("li", { textContent: t })))]));
   }
@@ -2250,12 +2252,12 @@ async function chromeSyncSection(section, syncStatus) {
       el("div", { className: "row-btns" }, [
         info ? el("button", { className: "btn sm", html: svgIcon("download", 14) + "Merge in", title: "Add workflows from the synced copy (newer versions win)", on: { click: async () => {
           const r = await send("syncPull", { mode: "merge" });
-          toast(r.ok ? `Merged ${plural(r.result, "workflow")} from sync` : "Couldn’t merge: " + r.error, undoAction);
+          toast(r.ok ? `Merged ${plural(r.result, "workflow")} from sync` : "Couldn’t merge: " + r.error, undoOf(r));
         } } }) : null,
         info ? el("button", { className: "btn sm danger", textContent: "Replace", title: "Replace your workflows with the synced copy", on: { click: async () => {
           if (!(await confirmDialog("Replace with the synced copy?", "All workflows here will be replaced by the synced ones. You can undo this.", "Replace", true))) return;
           const r = await send("syncPull", { mode: "replace" });
-          toast(r.ok ? "Replaced with the synced workflows" : "Couldn’t replace: " + r.error, undoAction);
+          toast(r.ok ? "Replaced with the synced workflows" : "Couldn’t replace: " + r.error, undoOf(r));
         } } }) : null
       ]))
   ]);
@@ -2347,6 +2349,7 @@ async function folderSyncNow({ ask = false, force = false, passphrase = "" } = {
       const w = await fh.createWritable();
       await w.write(await sealSyncStored(payload, syncConfig));
       await w.close();
+      await send("setLooseBase", { tabs: payload.looseTabs || [] });      // so a tab deleted here next isn't taken for a new one
       uploaded = true;
     }
     setTimeout(() => folderBackupNow().catch(() => {}), 0);   // a backup waiting to be saved in the folder
@@ -2899,7 +2902,12 @@ new ResizeObserver(() => {
 }).observe(document.querySelector(".bar"));
 
 // ---------- undo ----------
-const undoAction = { label: "Undo", run: () => doUndo() };
+// "Undo" in a message: undoes the change the message is about (`change` in the answer), whatever came after it.
+const undoAction = {};                 // for act(): "with Undo"
+const undoOf = r => (r && r.ok && r.change ? { label: "Undo", run: async () => {
+  const u = await send("undoTo", { at: r.change });
+  toast(u.ok && u.result ? `Undid: ${u.result}` : "That was undone already");
+} } : null);
 
 async function doUndo() {
   const r = await send("undo");
@@ -2961,7 +2969,7 @@ async function renderHistory() {
   const btn = (...args) => { const x = button(...args); x.querySelector("span").textContent = args[0]; return x; };
   const restore = async t => {
     const res = await send("restoreFromTrash", { id: t.id });
-    toast(res.ok && res.result ? `Restored to “${res.result}”` : "Couldn’t restore", res.ok && res.result ? undoAction : null);
+    toast(res.ok && res.result ? `Restored to “${res.result}”` : "Couldn’t restore", undoOf(res));
   };
 
   // Every tab: entries [{ key, at, icon, label, color, detail() }], the "clear" action, and the text when it's empty.
@@ -3192,18 +3200,16 @@ function dividerOf(url) {
 }
 
 function labelRow(wf, wi, ti, sec) {
+  const at = { id: wf.id, win: wi, idx: ti, was: wf.windows[wi].tabs[ti].url };
   return el("li", { className: "label-row", "data-gcolor": sec.color || "grey", title: "Label – only shown here, not a tab" }, [
     el("span", { className: "lbl-text", textContent: sec.text || "Section" }),
     el("span", { className: "div-line" }),
     el("div", { className: "row-actions" }, [
       el("button", { title: "Change text and colour", html: svgIcon("edit", 13), on: { click: async () => {
         const r = await dividerDialog({ title: "Edit label", text: sec.text, color: sec.color, kind: "label" });
-        if (r) send("editDivider", { id: wf.id, win: wi, idx: ti, text: r.text, color: r.color, kind: "label" });
+        if (r) act("editDivider", { ...at, text: r.text, color: r.color, kind: "label" });
       } } }),
-      el("button", { className: "rm", title: "Remove label", html: svgIcon("close", 13), on: { click: async () => {
-        await send("removeLabel", { id: wf.id, win: wi, idx: ti });
-        toast("Removed a label", undoAction);
-      } } })
+      el("button", { className: "rm", title: "Remove label", html: svgIcon("close", 13), on: { click: () => act("removeLabel", at, "Removed a label", undoAction) } })
     ])
   ]);
 }
@@ -3212,9 +3218,10 @@ function labelRow(wf, wi, ti, sec) {
 async function addDividerFlow(wf, wi, idx, chooseKind = true) {
   const r = await dividerDialog({ title: "Add divider", text: "", color: "grey", kind: "tab", chooseKind: chooseKind && idx !== undefined });
   if (!r) return;
-  const res = await send("addDivider", { id: wf.id, win: wi, idx, text: r.text, color: r.color, kind: r.kind });
+  const below = idx === undefined ? null : wf.windows[wi].tabs[idx];
+  const res = await send("addDivider", { id: wf.id, win: wi, idx, ...(below ? { was: below.url } : {}), text: r.text, color: r.color, kind: r.kind });
   if (!res.ok) return toast("Couldn’t add the divider: " + res.error);
-  toast(r.kind === "label" ? "Label added" : isLive(wf) ? "Divider tab added – it’s asleep" : "Divider tab added", undoAction);
+  toast(r.kind === "label" ? "Label added" : isLive(wf) ? "Divider tab added – it’s asleep" : "Divider tab added", undoOf(res));
 }
 
 function dividerDialog({ title, text = "", color = "grey", kind = "tab", chooseKind = false }) {
@@ -3277,7 +3284,7 @@ async function versionsDialog(wf) {
     await act("restoreWorkflowCopy", { id: wf.id, takenAt: v.at }, `“${wf.name}” is back to ${plural(v.tabs.length, "tab")}`, undoAction);
   };
   const add = async t => {
-    const r = await act("addTab", { id: wf.id, win: Math.max(0, (state.workflows[wf.id].windows || []).length - 1), url: t.url, title: t.title, name: t.name, favIconUrl: t.favIconUrl },
+    const r = await act("addTab", { id: wf.id, win: Math.max(0, (state.workflows[wf.id].windows || []).length - 1), url: t.url, title: t.title, name: t.name, favIconUrl: t.favIconUrl, pinned: t.pinned, section: t.section },
       `Put “${t.name || t.title || t.url}” back`, undoAction);
     if (r.ok && m.querySelector(".vh-list")) { await load(); versionsDialog(wf); }
   };
@@ -3338,7 +3345,7 @@ async function backupSection(section) {
       el("button", { className: "btn sm", html: svgIcon("undo", 14) + "Restore", disabled: foreign(b), title: foreign(b) ? `Switch to “${owner(b)}” to restore this` : "", on: { click: async () => {
         if (!(await confirmDialog("Restore this backup?", `Your workflows will be replaced by the ones from ${fmtDate(b.at)}. You can undo this.`, "Restore"))) return;
         const r = await send("restoreBackup", { id: b.id });
-        toast(r.ok ? `Restored ${plural(r.result, "workflow")}` : "Couldn’t restore" + (r.error ? ": " + r.error : ""), r.ok ? undoAction : null);
+        toast(r.ok ? `Restored ${plural(r.result, "workflow")}` : "Couldn’t restore" + (r.error ? ": " + r.error : ""), undoOf(r));
       } } }),
       el("button", { className: "iconbtn flat", title: "Download this backup", html: svgIcon("download", 15),
         on: { click: () => download(`tab-workflows-backup-${new Date(b.at).toISOString().slice(0, 10)}.json`, b.data) } }),
@@ -3379,8 +3386,8 @@ async function backupSection(section) {
     row("Restore from a file", "A backup file from your computer: one Tab Workflows saved to Downloads, a downloaded backup, an export, or an encrypted backup from your sync storage.",
       el("button", { className: "btn sm", html: svgIcon("upload", 14) + "Choose file…", on: { click: () => pickBackupFile() } })),
     row("Saved backups", null, el("button", { className: "btn sm", html: svgIcon("save", 14) + "Back up now", on: { click: async () => {
-      await send("makeBackup");
-      toast("Backup saved");
+      const r = await send("makeBackup");
+      toast(r.ok ? "Backup saved" : "Couldn’t back up: " + (r.error || "try again"));
     } } })),
     list
   ];
@@ -3413,7 +3420,7 @@ async function restoreBackupFile(file) {
   if (!(await confirmDialog("Restore this backup?",
     `Your workflows will be replaced by the ${plural(data.workflows.length, "workflow")} in “${file.name}”${when}. You can undo this.`, "Restore"))) return;
   const r = await send("restoreRemoteBackup", { data, file: file.name });
-  toast(r.ok ? `Restored ${plural(r.result, "workflow")}` : "Couldn’t restore – " + (r.error || "try again"), r.ok ? undoAction : undefined);
+  toast(r.ok ? `Restored ${plural(r.result, "workflow")}` : "Couldn’t restore – " + (r.error || "try again"), undoOf(r));
 }
 
 async function openEncryptedBackup(env, name) {
@@ -3474,7 +3481,7 @@ function renderRemoteBackups(box, items) {
             r = await send("restoreRemoteBackup", { data: await openSyncStored(text, cfg) });
           } else r = await send("restoreRemoteBackup", { name: b.name });
         } catch (e) { r = { ok: false, error: String((e && e.message) || e) }; }
-        toast(r.ok ? `Restored ${plural(r.result, "workflow")}` : "Couldn’t restore – " + (r.error || "try again"), r.ok ? undoAction : undefined);
+        toast(r.ok ? `Restored ${plural(r.result, "workflow")}` : "Couldn’t restore – " + (r.error || "try again"), undoOf(r));
       } } })
     ])
   ])) : [el("div", { className: "set-desc", textContent: "No backups there yet." })]));
@@ -3558,7 +3565,7 @@ function managerPalette() {
         const order = ["system", "light", "dark"];
         setSetting("theme", order[(order.indexOf(settings.theme) + 1) % 3]);
       } },
-      { icon: "save", title: "Back up now", keywords: "backup save copy", run: async () => { await send("makeBackup"); toast("Backup saved"); } },
+      { icon: "save", title: "Back up now", keywords: "backup save copy", run: () => act("makeBackup", {}, "Backup saved") },
       { icon: "download", title: "Export all workflows", keywords: "download json", run: () => exportAll() }
     ]
   });
@@ -3953,7 +3960,7 @@ const CHANGELOG_PAGE = "https://github.com/reapertakumi/Tab-Workflows/blob/main/
 
 async function githubChangelog() {
   try {
-    const r = await fetch(CHANGELOG_URL, { cache: "no-store" });
+    const r = await netFetch(CHANGELOG_URL, { cache: "no-store" });
     return r.ok ? await r.text() : null;
   } catch (_) { return null; }
 }

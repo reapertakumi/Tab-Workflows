@@ -1,6 +1,6 @@
 // Tab Workflows – WebDAV client. Shared by the Session Manager page (setup and Connect) and the background
 // (syncing), so checking a connection and syncing talk to your storage in exactly the same way.
-// Needs sync-core.js (SYNC_FILE) loaded first.
+// Needs sync-core.js (SYNC_FILE, netFetch) loaded first.
 //
 // A connection is { url, user, pass }:
 //   url        – the folder address as you typed it. It's never changed. An address ending in .json is the sync file.
@@ -69,11 +69,11 @@ const WebDAV = (() => {
       headers: { Authorization: basicAuth(conn.user, conn.pass), ...headers } };
     let at = moved.get(url) || url;
     let r;
-    try { r = await fetch(at, init); } catch (_) { throw await unreachable(at); }
+    try { r = await netFetch(at, init); } catch (_) { throw await unreachable(at); }
     if (r.redirected && r.url && r.url !== at) {
       at = r.url;
       moved.set(url, at);
-      try { r = await fetch(at, init); } catch (_) { throw await unreachable(at); }
+      try { r = await netFetch(at, init); } catch (_) { throw await unreachable(at); }
     }
     return { r, at };
   }

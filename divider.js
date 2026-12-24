@@ -95,9 +95,16 @@ function fitTitle(text) {
 let timer;
 input.addEventListener("input", () => {
   clearTimeout(timer);
-  timer = setTimeout(() => write(input.value.trim(), read().color), 500);
+  timer = setTimeout(keepText, 500);
 });
-input.addEventListener("keydown", e => { if (e.key === "Enter") { clearTimeout(timer); write(input.value.trim(), read().color); input.blur(); } });
+function keepText() {
+  clearTimeout(timer);
+  timer = null;
+  write(input.value.trim(), read().color);
+}
+input.addEventListener("keydown", e => { if (e.key === "Enter") { keepText(); input.blur(); } });
+// You leave the tab: it's put to sleep half a second later, so what you just typed is kept now.
+document.addEventListener("visibilitychange", () => { if (document.hidden && timer) keepText(); });
 window.addEventListener("hashchange", paint);
 paint();
 if (!read().text) input.focus();

@@ -7,6 +7,10 @@ const SYNC_FILE = "tab-workflows-sync.json";
 const SYNC_APP = "tab-workflows-sync";
 const SYNC_ITERATIONS = 210000;
 
+// A request to the place it's stored. A server that doesn't answer is given up on.
+const netFetch = (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(25000) })
+  .catch(e => { throw e && e.name === "TimeoutError" ? new Error("No answer from the server. Tab Workflows tries again later.") : e; });
+
 function scB64(bytes) {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));

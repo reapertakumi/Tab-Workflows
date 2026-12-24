@@ -8,7 +8,7 @@ var DEFAULT_SETTINGS = {
   display: "board",         // manager layout: "board" | "list" | "canvas"
   layoutStyle: "folders",   // how a workflow looks: "classic" | "folders" | "sites"
   paletteStyle: "classic",  // the command palette: "classic" | "preview" (what you selected on the right) | "side" (at the right edge)
-  popupStyle: "list",       // the toolbar popup: "list" | "tiles" | "rail" (icons on the left, tabs on the right)
+  popupStyle: "list",       // the toolbar popup: "list" | "tiles" | "rail" (icons on the left, tabs on the right) | "search"
   popupWidth: 370,          // px
   popupOpenFirst: true,     // the workflow you're in on top
   popupShowTabs: false,     // show the tabs of the workflow you're in right away

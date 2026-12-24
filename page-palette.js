@@ -253,7 +253,7 @@
           await setSetting("theme", next);
           return `Theme: ${next[0].toUpperCase() + next.slice(1)}`;
         }) },
-      { icon: "save", title: "Back up now", keywords: "backup save copy", run: withToast(async () => { await send("makeBackup"); return "Backup saved"; }) },
+      { icon: "save", title: "Back up now", keywords: "backup save copy", run: withToast(async () => { const r = await send("makeBackup"); return r.ok ? "Backup saved" : "Couldn’t back up: " + (r.error || "try again"); }) },
       { icon: "download", title: "Export all workflows", keywords: "download json", run: () => inManager("exportAll") }
     ];
   }

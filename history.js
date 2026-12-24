@@ -33,7 +33,7 @@ function versionList(wf, copies, { back, add }) {
   let day = "";
   for (const v of workflowVersions(wf, copies)) {
     if (dayName(v.at) !== day) list.append(el("div", { className: "vh-day", textContent: day = dayName(v.at) }));
-    const what = !v.gone.length ? (v.fewer < 0 ? `${plural(-v.fewer, "tab")} added` : "Tabs rearranged")
+    const what = !v.gone.length ? (v.fewer < 0 ? `${plural(-v.fewer, "tab")} added` : v.fewer ? `${plural(v.fewer, "tab")} removed` : "Tabs rearranged")
       : `${plural(v.gone.length, "tab")} removed${v.fewer < v.gone.length ? " or changed" : ""}`;
     const key = wf.id + ":" + v.at, tabs = el("ul", { className: "vh-tabs" });
     const paint = () => {

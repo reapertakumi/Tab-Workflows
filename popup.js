@@ -2,7 +2,7 @@ const ICON_NAMES = Object.keys(ICON_PATHS);
 const $ = id => document.getElementById(id);
 
 const els = {
-  top: $("top"), logo: $("logo"), status: $("status"), sheet: $("sheet"), main: $("main"), foot: $("foot")
+  top: $("top"), logo: $("logo"), status: $("status"), find: $("find"), sheet: $("sheet"), main: $("main"), foot: $("foot")
 };
 
 let state = { workflows: {}, activeWorkflowId: null, currentSession: null, openWindows: {} };
@@ -14,6 +14,16 @@ function send(type, payload) {
   return new Promise(resolve => {
     chrome.runtime.sendMessage({ type, payload }, res => resolve(res || { ok: false }));
   });
+}
+
+// For changes made with one click: says so if it didn't work.
+async function act(type, payload) {
+  const r = await send(type, payload);
+  if (r.ok) return;
+  document.querySelectorAll(".oops").forEach(n => n.remove());
+  const n = el("div", { className: "oops", role: "alert", textContent: r.error || "That didn’t work – try again" });
+  document.body.append(n);
+  setTimeout(() => n.remove(), 4000);
 }
 
 const countTabs = (windows = []) => windows.reduce((n, w) => n + (w.tabs ? w.tabs.length : 0), 0);
@@ -97,7 +107,7 @@ function openSheet(mode, data = {}) {
   renderSheet();
   document.scrollingElement.scrollTop = 0;
 }
-function closeSheet() { sheetMode = null; sheetData = {}; renderSheet(); }
+function closeSheet() { sheetMode = null; sheetData = {}; renderSheet(); if (popupStyle() === "search") render(); }
 
 function sheetHead(title, text, step) {
   return el("div", {}, [
@@ -200,7 +210,7 @@ function flashSaved(r) {
 
 let settings = { ...DEFAULT_SETTINGS };
 try { settings = { ...settings, ...JSON.parse(localStorage.getItem(THEME_CACHE_KEY) || "{}") }; } catch (_) {}
-const popupStyle = () => (["tiles", "rail"].includes(settings.popupStyle) ? settings.popupStyle : "list");
+const popupStyle = () => (["tiles", "rail", "search"].includes(settings.popupStyle) ? settings.popupStyle : "list");
 
 // Hand the switch to the background and close the popup right away;
 // the background finishes the switch on its own.
@@ -305,6 +315,7 @@ document.addEventListener("keydown", e => {
   else if (reordering) { reordering = null; render(); }
   else if (historyOf) showHistory(null);
   else if (sheetMode) closeSheet();
+  else if (popupStyle() === "search" && findInput.value) { findInput.value = ""; picked = -1; render(); findInput.focus(); }
   else return;
   e.preventDefault();
 });
@@ -322,7 +333,7 @@ function openMenu(btn, wf) {
     popupStyle() === "tiles" && !isCurrent(wf) ? item("list", expanded.has(wf.id) ? "Hide tabs" : "Show tabs", () => toggleTabs(wf.id)) : null,
     el("label", { className: "pmenu-item switch", title: "Changes to your tabs are saved to this workflow while it’s open" }, [
       icon("save", 15), el("span", { textContent: "Autosave" }),
-      el("input", { type: "checkbox", checked: autosave, on: { change: e => send("setAutosave", { id: wf.id, value: e.target.checked }) } }),
+      el("input", { type: "checkbox", checked: autosave, on: { change: e => act("setAutosave", { id: wf.id, value: e.target.checked }) } }),
       el("span", { className: "track" })
     ]),
     isOpenWf(wf) && !isCurrent(wf) && !autosave ? item("save", "Save its tabs now", async () => flashSaved(await send("saveIntoWorkflow", { id: wf.id }))) : null,
@@ -330,7 +341,7 @@ function openMenu(btn, wf) {
     item("history", "History", () => showHistory(wf.id)),
     item("edit", "Edit", () => openSheet("edit", { id: wf.id, name: wf.name, icon: resolveIcon(wf.icon), color: wf.color || "" })),
     item("sort", "Reorder", () => { reordering = wf.id; pendingConfirm = null; folded = true; render(); }),
-    item("eye", "Hide from popup", () => send("editWorkflow", { id: wf.id, hidden: true })),
+    item("eye", "Hide from popup", () => act("editWorkflow", { id: wf.id, hidden: true })),
     sep(),
     item("trash", "Delete", () => askInline(wf.id, "delete"), "danger")
   ]);
@@ -384,7 +395,7 @@ async function renderHistory(wf) {
       load();
     },
     add: async t => {
-      const r = await send("addTab", { id: wf.id, win: Math.max(0, (wf.windows || []).length - 1), url: t.url, title: t.title, name: t.name, favIconUrl: t.favIconUrl });
+      const r = await send("addTab", { id: wf.id, win: Math.max(0, (wf.windows || []).length - 1), url: t.url, title: t.title, name: t.name, favIconUrl: t.favIconUrl, pinned: t.pinned, section: t.section });
       historyNote = r.ok ? `Put “${t.name || t.title || t.url}” back` : r.error || "That didn’t work – try again";
       load();
     }
@@ -441,7 +452,7 @@ function renderTabs(wf) {
           t.pinned ? icon("pin", 12) : null,
           settings.popupSites ? el("span", { className: "host", textContent: hostOf(t.url) }) : null
         ]),
-        el("button", { className: "x", title: x, "aria-label": `${x}: ${label}`, html: svgIcon("close", 12), on: { click: () => send("removeTab", at) } })
+        el("button", { className: "x", title: x, "aria-label": `${x}: ${label}`, html: svgIcon("close", 12), on: { click: () => act("removeTab", at) } })
       ]));
     });
   });
@@ -478,7 +489,7 @@ function reorderBar(wf) {
   const visible = Object.values(state.workflows).filter(w => !w.hidden).sort(workflowOrder);
   const pos = visible.findIndex(w => w.id === wf.id);
   const move = (dir, label, off) => el("button", { className: "iconbtn" + (dir < 0 ? " up" : ""), title: label, "aria-label": label, html: svgIcon("chevron", 16), disabled: off,
-    on: { click: () => send("reorderWorkflow", { id: wf.id, dir, visibleOnly: true }) } });
+    on: { click: () => act("reorderWorkflow", { id: wf.id, dir, visibleOnly: true }) } });
   return el("div", { className: "reorder-bar" }, [
     el("span", { className: "g", textContent: "Move this workflow" }), move(-1, "Move up", pos <= 0), move(1, "Move down", pos >= visible.length - 1),
     el("button", { className: "btn sm primary", textContent: "Done", on: { click: () => { reordering = null; render(); } } })
@@ -506,7 +517,7 @@ function drawList(list) {
 // ---------- 2. Bright panel and tiles ----------
 function autosaveSwitch(wf) {
   return el("label", { className: "switch", title: "Changes to your tabs are saved to this workflow while it’s open" }, [
-    el("input", { type: "checkbox", checked: wf.autosave !== false, on: { change: e => send("setAutosave", { id: wf.id, value: e.target.checked }) } }),
+    el("input", { type: "checkbox", checked: wf.autosave !== false, on: { change: e => act("setAutosave", { id: wf.id, value: e.target.checked }) } }),
     el("span", { className: "track" }), el("span", { textContent: "Autosave" })
   ]);
 }
@@ -579,6 +590,87 @@ function drawRail(list) {
   ])];
 }
 
+// ---------- 4. Search first ----------
+const HITS_SHOWN = 40;
+let picked = -1;             // the line chosen with the arrow keys
+const words = () => findInput.value.toLowerCase().split(/\s+/).filter(Boolean);
+const findInput = el("input", { type: "text", placeholder: "Find a tab or workflow", "aria-label": "Find a tab or workflow", autocomplete: "off", spellcheck: false,
+  role: "combobox", "aria-expanded": "true", "aria-controls": "main", on: {
+    input: () => { picked = words().length ? 0 : -1; pendingConfirm = null; reordering = null; render(); document.scrollingElement.scrollTop = 0; },
+    keydown: e => {
+      const lines = [...els.main.querySelectorAll("[data-pick]")];
+      if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        picked = e.key === "ArrowDown" ? Math.min(picked + 1, lines.length - 1) : Math.max(picked - 1, 0);
+        markPicked(true);
+      } else if (e.key === "Enter") { if (lines[picked]) lines[picked].click(); }
+      else if (/^[1-9]$/.test(e.key) && !findInput.value) {
+        const b = els.main.querySelector(`[data-key="${e.key}"]`);
+        if (!b) return;                  // no workflow with that number: it's the start of a search
+        b.click();
+      } else return;
+      e.preventDefault();
+    }
+  } });
+function markPicked(scroll) {
+  const lines = [...els.main.querySelectorAll("[data-pick]")];
+  picked = Math.min(picked, lines.length - 1);
+  lines.forEach((n, i) => {
+    n.id = "pick" + i;
+    n.closest(".row, .hit").classList.toggle("sel", i === picked);
+    if (i === picked && scroll) n.scrollIntoView({ block: "nearest" });
+  });
+  if (picked >= 0) findInput.setAttribute("aria-activedescendant", "pick" + picked); else findInput.removeAttribute("aria-activedescendant");
+}
+// The text with the words you typed marked.
+function marked(text, q) {
+  const low = text.toLowerCase(), on = new Array(text.length).fill(false);
+  if (low.length === text.length) for (const w of q) for (let i = low.indexOf(w); i >= 0; i = low.indexOf(w, i + 1)) on.fill(true, i, i + w.length);
+  const out = [];
+  for (let i = 0, j; i < text.length; i = j) {
+    for (j = i + 1; j < text.length && on[j] === on[i]; j++);
+    out.push(on[i] ? el("mark", { textContent: text.slice(i, j) }) : text.slice(i, j));
+  }
+  return out;
+}
+function drawHits(list, q) {
+  const has = text => q.every(w => text.toLowerCase().includes(w));
+  const hit = (pic, text, side, fn, color) => el("button", { className: "hit", "data-pick": "", "data-color": color || null, on: { click: fn } },
+    [pic, el("span", { className: "g", title: text }, marked(text, q)), el("span", { className: "meta", textContent: side })]);
+  const flows = list.filter(w => has(w.name)).map(w => ({ wf: w, node: () => hit(el("span", { className: "wi", html: svgIcon(resolveIcon(w.icon), 16) }), w.name, openText(w),
+    () => (isCurrent(w) ? (findInput.value = "", render()) : (findInput.value = "", openWorkflow(w))), w.color) }));
+  const tabs = list.flatMap(wf => (wf.windows || []).flatMap((w, win) => w.tabs.map((t, idx) => ({ wf, t, win, idx, label: t.name || t.title || t.url }))))
+    .filter(x => has(`${x.label} ${x.t.title || ""} ${x.t.url}`));
+  // Tabs with the words in their name come before those that only have them in the address.
+  tabs.sort((a, b) => has(b.label) - has(a.label));
+  const group = (title, items) => (items.length ? [el("div", { className: "sec", textContent: title }), ...items.slice(0, HITS_SHOWN).map(x => x.node()),
+    items.length > HITS_SHOWN ? el("div", { className: "sec", textContent: `${items.length - HITS_SHOWN} more. Type more to narrow it down.` }) : null] : []);
+  for (const x of tabs) x.node = () => hit(favicon(x.t.url, x.t.favIconUrl), x.label, isCurrent(x.wf) ? "Go to tab" : x.wf.name,
+    () => { send("focusTab", { id: x.wf.id, win: x.win, idx: x.idx, was: x.t.url }); window.close(); });
+  const cur = state.workflows[state.activeWorkflowId];
+  const out = [...group("Workflows", flows), ...group(`Open now, in ${cur ? cur.name : ""}`, tabs.filter(x => isCurrent(x.wf))),
+    ...group(cur ? "Other workflows" : "Tabs", tabs.filter(x => !isCurrent(x.wf)))];
+  return [el("div", { className: "hits" }, out.length ? out : [el("div", { className: "empty", textContent: "No tab or workflow with that name." })])];
+}
+function drawSearch(list) {
+  const q = words();
+  if (q.length) return drawHits(list, q);
+  return [el("ul", { className: "rows" }, list.map((wf, i) => {
+    const cur = isCurrent(wf), open = expanded.has(wf.id);
+    const main = [el("span", { className: "wi", html: svgIcon(resolveIcon(wf.icon), 18) }), el("span", { className: "name", textContent: wf.name }),
+      el("span", { className: "meta" }, [isOpenWf(wf) ? el("i", { className: "dot" + (settings.autosaveEnabled && wf.autosave !== false ? "" : " off") }) : null, isOpenWf(wf) ? `Open, ${tabsText(wf)}` : tabsText(wf)]),
+      cur || i > 8 ? null : el("kbd", { className: "key", textContent: i + 1 })];
+    return el("li", { className: "wf" + (cur ? " now" : "") + (reordering === wf.id ? " moving" : ""), "data-id": wf.id, "data-color": wf.color || null }, [
+      el("div", { className: "row" }, [
+        cur ? el("div", { className: "row-main", title: els.status.textContent }, main)
+          : el("button", { className: "row-main", title: openTitle(wf), "data-pick": "", "data-key": i < 9 ? i + 1 : null, on: { click: () => openWorkflow(wf) } }, main),
+        foldBtn(open, () => toggleTabs(wf.id)), moreBtn(wf)
+      ]),
+      extra(wf), open ? renderTabs(wf) : null
+    ]);
+  }))];
+}
+
 // ---------- drawing ----------
 const openTabsN = () => (state.currentSession ? countTabs(state.currentSession.windows) : 0);
 let dividerKey = "";         // the shortcut the browser really uses for the divider
@@ -611,13 +703,16 @@ function render() {
   if ((settings.popupOpenFirst || style === "tiles") && !reordering) list = [...list.filter(isCurrent), ...list.filter(w => !isCurrent(w))];
   drawStatus(list);
 
-  const rail = style === "rail" && !historyOf;
-  els.top.classList.toggle("hidden", rail);
+  const rail = style === "rail" && !historyOf, find = style === "search" && !historyOf;
+  els.top.classList.toggle("hidden", rail || find);
+  els.find.classList.toggle("hidden", !find);
   els.main.classList.toggle("hidden", false);
-  if (!rail && managerBtn.parentElement !== $("topRight")) $("topRight").append(managerBtn, themeBtn);
-  els.foot.classList.toggle("hidden", style !== "list" || !!historyOf);
+  const place = find ? els.find : $("topRight");
+  if (!rail && managerBtn.parentElement !== place) place.append(managerBtn, themeBtn);
+  els.foot.classList.toggle("hidden", !["list", "search"].includes(style) || !!historyOf);
   if (historyOf) return renderHistory(state.workflows[historyOf]);
   if (style === "list") els.foot.replaceChildren(...[newBtn("btn primary", "New"), saveBtn("btn save"), dividerBtn()].filter(Boolean));
+  if (find) els.foot.replaceChildren(...[newBtn("btn ghost", "New"), saveBtn("btn ghost save"), dividerBtn("Divider")].filter(Boolean));
 
   // Everything is rebuilt on every change (a tab loading, autosave…): keep the scroll places and the keyboard focus.
   const scrollers = [".chips", ".pane", ".lines"];
@@ -628,10 +723,14 @@ function render() {
   const empty = list.length ? null : el("div", { className: "empty", textContent: hiddenN
     ? "All your workflows are hidden. Show them again in Settings → Popup."
     : "No workflows yet. Save your current tabs or create a new workflow to get started." });
-  els.main.replaceChildren(...[style !== "rail" ? empty : null, ...(style === "tiles" ? drawTiles : style === "rail" ? drawRail : drawList)(list)].filter(Boolean));
+  els.main.replaceChildren(...[style !== "rail" ? empty : null, ...(style === "tiles" ? drawTiles : style === "rail" ? drawRail : find ? drawSearch : drawList)(list)].filter(Boolean));
   scrollers.forEach((s, i) => { const n = places[i] && els.main.querySelector(s); if (n) n.scrollTop = places[i]; });
   document.scrollingElement.scrollTop = y;
   if (had) { const n = [...els.main.querySelectorAll("button, input")].find(b => controlKey(b) === had); if (n) n.focus({ preventScroll: true }); }
+  if (!find) return;
+  markPicked();
+  // The cursor is always in the search field, unless you're using something else (or it's the preview in Settings).
+  if (document.activeElement === document.body && window.top === window) findInput.focus({ preventScroll: true });
 }
 
 let shownTabsOnce = false;
@@ -679,6 +778,7 @@ const managerBtn = el("button", { className: "iconbtn", title: "Open Session Man
   on: { click: () => { send("openManager", {}); window.close(); } } });
 const themeBtn = themeToggle();
 $("topRight").append(managerBtn, themeBtn);
+els.find.append(icon("search", 18), findInput);
 
 let settingsSeen = false;
 onSettings(s => {

@@ -1,5 +1,5 @@
-/* The toolbar popup. Colour tokens and scrollbars: theme.css. Three styles (Settings → Popup): body[data-popup] =
-   "list" | "tiles" | "rail". */
+/* The toolbar popup. Colour tokens and scrollbars: theme.css. Four styles (Settings → Popup): body[data-popup] =
+   "list" | "tiles" | "rail" | "search". */
 * { box-sizing: border-box; }
 /* Space for the scrollbar is kept from the start, so the popup doesn't shift sideways when a long list makes it scroll. */
 html { overflow-x: hidden; scrollbar-gutter: stable; }
@@ -243,6 +243,38 @@ body[data-popup="rail"]:has(.rail) .sheet { margin: 12px; }
 .pane-foot { align-self: end; display: flex; gap: 8px; padding: 10px 13px 13px 15px; min-width: 0; }
 .pane-foot .btn { height: 34px; }
 .pane-foot .save { flex: 1; }
+
+/* ---------- 4. Search first ---------- */
+body[data-popup="search"]:has(.find:not(.hidden)) { padding: 0; }
+.find { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 4px; height: 54px; padding: 0 8px 0 16px; border-bottom: 1px solid var(--border); background: var(--bg); color: var(--muted); }
+.find input[type=text] { height: 100%; padding: 0 8px; border: none; border-radius: 0; background: none; font-size: 15px; }
+.find input::placeholder { color: var(--muted); }
+.find:not(.hidden) ~ .sheet { margin: 12px; }
+.find:not(.hidden) ~ main { padding: 8px; }
+.find:not(.hidden) ~ .foot { bottom: 0; gap: 2px; margin: 0; padding: 7px 8px; }
+.find:not(.hidden) ~ .foot .btn { flex: none; padding: 0 9px; border-color: transparent; background: none; color: var(--fg); font-size: 12.5px; }
+.find:not(.hidden) ~ .foot .btn:hover { background: var(--hover); }
+.find:not(.hidden) ~ .foot .btn svg { color: var(--muted); }
+[data-popup="search"] .wf { border: none; border-radius: 8px; }
+[data-popup="search"] .row { height: 44px; padding: 0 4px 0 10px; border-radius: 8px; }
+[data-popup="search"] .wf.now { background: none; }
+[data-popup="search"] .wf.now .row { background: var(--tile); }
+[data-popup="search"] .row:has(button.row-main:hover), .row.sel, .hit:hover, .hit.sel { background: var(--hover); }
+.row.sel, .hit.sel { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 30%, transparent); }
+[data-popup="search"] .row-main { gap: 12px; }
+[data-popup="search"] button.row-main .meta { display: block; margin-right: 0; }
+[data-popup="search"] .meta .dot { margin-right: 6px; vertical-align: 1px; }
+[data-popup="search"] .wf .tabs { padding: 4px 12px 8px 40px; }
+.wi { flex: none; color: var(--wf-color, var(--muted)); }
+.key { flex: none; width: 22px; height: 22px; margin-right: 4px; display: grid; place-items: center; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--muted); font: inherit; font-size: 11.5px; font-weight: 600; }
+.sec { padding: 8px 10px 4px; font-size: 12px; color: var(--muted); }
+.hit { width: 100%; height: 36px; display: flex; align-items: center; gap: 11px; padding: 0 10px; border: none; border-radius: 8px; background: none; text-align: left; }
+.hit .g { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hit .meta { flex: none; max-width: 40%; }
+.hit img, .hit .fav, .hit .wi { width: 16px; height: 16px; flex: none; border-radius: 4px; }
+.hit mark { border-radius: 3px; background: color-mix(in srgb, #e8a400 42%, transparent); color: inherit; }
+
+.oops { position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 30; padding: 9px 12px; border-radius: 9px; background: var(--danger); color: #fff; font-size: 12.5px; }
 
 /* ⋯ → History */
 .hist-top { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }

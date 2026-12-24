@@ -68,6 +68,7 @@ async function onGroupRemoved(group) {
   const { workflows = {} } = await chrome.storage.local.get("workflows");
   let found = null;
   for (const wf of Object.values(workflows)) {
+    if (wf.autosave === false || !settings.autosaveEnabled) continue;      // its saved tabs don't change, so there's nothing to undo
     for (const w of wf.windows || []) {
       if (w.groups && w.groups[key]) { found = { wf, g: w.groups[key], tabs: w.tabs.filter(t => t.group === key) }; break; }
     }
@@ -107,7 +108,7 @@ async function historyMax() {
 const UNDOABLE = new Set([
   "deleteWorkflow", "removeTab", "removeTabs", "moveTab", "moveTabs", "setTabPinned", "clearWorkflow", "dedupeWorkflow",
   "sortWorkflow", "editTab", "editWorkflow", "addTab", "createEmptyWorkflow", "importWorkflows",
-  "clearAllData", "restoreFromTrash", "restoreBackup", "restoreRemoteBackup", "addDivider", "editDivider", "removeLabel", "restoreWorkflowCopy"
+  "clearAllData", "restoreFromTrash", "restoreBackup", "restoreRemoteBackup", "several", "addDivider", "editDivider", "removeLabel", "restoreWorkflowCopy"
 ]);
 
 // What a History entry says: { label, tabs } – `tabs` (title + link) can be shown under the entry.
@@ -142,6 +143,15 @@ async function undoLabel(type, p) {
       if (p.fromId === p.toId) return entry(`Moved ${what} within ${n(p.fromId)}`, t);
       return entry(`${p.copy ? "Copied" : "Moved"} ${what} from ${n(p.fromId)} to ${n(p.toId)}`, t);
     }
+    case "several": {
+      const t = p.list.flatMap(x => (x.items || []).map(it => {
+        const ws = workflows[x.id || x.fromId] && workflows[x.id || x.fromId].windows, at = ws && findTab(ws, it.win, it.idx, it.was);
+        return at && ws[at.win].tabs[at.idx];
+      })).filter(Boolean);
+      const to = (p.list[0] || {}).toId;
+      return entry(p.type === "removeTabs" ? `Removed ${k(t.length, "tab")} from ${k(p.list.length, "workflow")}`
+        : `${p.list[0] && p.list[0].copy ? "Copied" : "Moved"} ${k(t.length, "tab")} to ${n(to)}`, t);
+    }
     case "clearWorkflow": { const t = tabsOf(workflows[p.id]); return entry(`Removed all ${k(t.length, "tab")} from ${n(p.id)}`, t); }
     case "dedupeWorkflow": {
       const seen = new Set(), dup = [];
@@ -170,7 +180,7 @@ async function undoLabel(type, p) {
     case "addTab": { const t = { url: p.url, name: p.name, title: p.title }; return entry(`Added ${q(t)} to ${n(p.id)}`, [t]); }
     case "createEmptyWorkflow": return `Created “${p.name || "Untitled"}”`;
     case "importWorkflows": {
-      const wfs = p.workflows || [];
+      const wfs = (p.workflows || []).filter(w => w && typeof w === "object");
       return entry(`Imported ${k(wfs.length, "workflow")}`, wfs.map(w => ({ name: `${w.name || "Untitled"} (${k(tabsOf(w).length, "tab")})`, url: "" })));
     }
     case "clearAllData": return entry(`Deleted everything (${k(Object.keys(workflows).filter(id => id !== LOOSE).length, "workflow")})`,
@@ -205,6 +215,7 @@ async function undoLabel(type, p) {
 // others alone. Missing in `before`: the change made it. Missing in `after`: the change deleted it.
 // (Entries from version 1.0.8 and older have every workflow as it was, in `workflows` and `looseTabs`.)
 let changeAt = 0;     // the History entry of the change being made now, so what it deletes can be found in the trash
+let lastChange = 0;   // … and of the last change that made one (see the messages in background.js)
 let pinnedNow = null; // { id, url }: the change being made turned this tab of workflow `id` into a shared pinned tab
 async function addHistory(entry) {
   const { history = [] } = await chrome.storage.local.get("history");
@@ -217,7 +228,7 @@ const sameWorkflow = (a, b) => scCanon({ ...a, savedAt: 0 }) === scCanon({ ...b,
 async function withHistory(entry, change) {
   const { label, tabs = null } = typeof entry === "string" ? { label: entry } : entry;
   const [{ workflows: old, activeWorkflowId: oldActive }, oldMap] = await Promise.all([loadState(), getOpenWindows()]);
-  const at = changeAt = Date.now();
+  const at = changeAt = Math.max(Date.now(), lastChange + 1);
   pinnedNow = null;
   try { return await change(); }
   finally {
@@ -232,6 +243,7 @@ async function withHistory(entry, change) {
     if (Object.keys(before).length || Object.keys(after).length) {        // nothing changed: nothing to undo
       const deleted = id => before[id] && !after[id];
       const windows = Object.fromEntries(Object.entries(oldMap).filter(([, id]) => deleted(id)));
+      lastChange = at;
       await addHistory({ at, label, ...(tabs && tabs.length ? { tabs } : {}), before, after,
         ...(pinnedNow ? { pin: pinnedNow } : {}),
         ...(oldActive && !activeWorkflowId && deleted(oldActive) ? { active: oldActive } : {}),
@@ -453,14 +465,17 @@ async function restoreFromTrash({ id }) {
   } else if (entry.kind === "tabs") {
     const target = workflows[entry.fromId] && entry.fromId !== LOOSE ? workflows[entry.fromId] : workflows[LOOSE];
     target.windows = target.windows && target.windows.length ? target.windows : [{ tabs: [], activeIndex: 0 }];
-    target.windows[target.windows.length - 1].tabs.push(...entry.tabs.map(cleanTab));
+    const w = target.windows[target.windows.length - 1], back = entry.tabs.map(cleanTab), pins = back.filter(t => t.pinned);
+    if (w.tabs.length) w.activeIndex = (w.activeIndex || 0) + pins.length;
+    w.tabs.splice(w.tabs.filter(t => t.pinned).length, 0, ...pins);          // pinned tabs are always in front
+    w.tabs.push(...back.filter(t => !t.pinned));
     target.savedAt = Date.now();
     where = target.name;
     // the target may be open: its real tabs get added too
     const layout = await liveLayoutFor(target.id);
     if (layout && layout.length) {
       const lw = layout[layout.length - 1];
-      for (const t of entry.tabs) await chrome.tabs.create({ windowId: lw.windowId, url: t.url, active: false }).catch(() => {});
+      for (const t of entry.tabs) await chrome.tabs.create({ windowId: lw.windowId, url: t.url, pinned: !!t.pinned, active: false }).catch(() => {});
     }
   }
   await persist({ workflows, trash: trash.filter(e => e.id !== id) });
@@ -566,8 +581,10 @@ async function restoreBackupData(data) {
     n++;
   }
   if (!n) throw new Error("There are no workflows in that backup.");
-  const loose = data.looseTabs;
-  await restoreState(workflows, (Array.isArray(loose) ? loose : []).filter(t => t && t.url).map(cleanTab));
+  // An exported file has no unsorted tabs: then yours stay.
+  const loose = Array.isArray(data.looseTabs) ? data.looseTabs.filter(t => t && t.url).map(cleanTab)
+    : (await chrome.storage.local.get("looseTabs")).looseTabs;
+  await restoreState(workflows, loose);
   return Object.keys(workflows).length;
 }
 
@@ -616,7 +633,7 @@ const BACKUP_STORES = {
       if (files) return files;
       if (!id) {   // another browser may have made it already
         for (let page = 1; page <= 5 && !id; page++) {
-          const r = await fetch(`${GH_API}/gists?per_page=100&page=${page}`, { headers: ghHeaders(cfg), cache: "no-store" });
+          const r = await netFetch(`${GH_API}/gists?per_page=100&page=${page}`, { headers: ghHeaders(cfg), cache: "no-store" });
           if (!r.ok) throw await httpError("GitHub", r);
           const list = await r.json();
           const hit = list.find(g => g.description === GIST_BACKUP_DESC);
@@ -626,13 +643,13 @@ const BACKUP_STORES = {
         if (id) await saveSyncConfig({ gistBackupId: id });
       }
       if (!id) return (files = {});
-      const r = await fetch(`${GH_API}/gists/${id}`, { headers: ghHeaders(cfg), cache: "no-store" });
+      const r = await netFetch(`${GH_API}/gists/${id}`, { headers: ghHeaders(cfg), cache: "no-store" });
       if (r.status === 404) { id = ""; await saveSyncConfig({ gistBackupId: null }); return (files = {}); }
       if (!r.ok) throw await httpError("GitHub", r);
       return (files = (await r.json()).files || {});
     };
     const patch = async body => {
-      const r = await fetch(`${GH_API}/gists/${id}`, { method: "PATCH", headers: ghHeaders(cfg), body: JSON.stringify(body) });
+      const r = await netFetch(`${GH_API}/gists/${id}`, { method: "PATCH", headers: ghHeaders(cfg), body: JSON.stringify(body) });
       if (!r.ok) throw await httpError("GitHub", r);
     };
     return {
@@ -640,12 +657,12 @@ const BACKUP_STORES = {
       async get(name) {
         const f = (await load())[name];
         if (!f) return null;
-        return f.truncated ? (await fetch(f.raw_url, { cache: "no-store" })).text() : f.content;
+        return f.truncated ? (await netFetch(f.raw_url, { cache: "no-store" })).text() : f.content;
       },
       async put(name, text) {
         await load();
         if (id) return patch({ files: { [name]: { content: text } } });
-        const r = await fetch(`${GH_API}/gists`, { method: "POST", headers: ghHeaders(cfg),
+        const r = await netFetch(`${GH_API}/gists`, { method: "POST", headers: ghHeaders(cfg),
           body: JSON.stringify({ description: GIST_BACKUP_DESC, public: false, files: { [name]: { content: text } } }) });
         if (!r.ok) throw await httpError("GitHub", r);
         id = (await r.json()).id;
@@ -665,7 +682,7 @@ const BACKUP_STORES = {
         const out = [];
         await Promise.all(Array.from({ length: keep }, async (_, i) => {
           const name = await slotKey(i);
-          const r = await fetch(urlOf(name), { cache: "no-store" });
+          const r = await netFetch(urlOf(name), { cache: "no-store" });
           if (r.status === 404) return;
           if (!r.ok) throw await httpError("Your server", r);
           let at = 0;
@@ -681,13 +698,13 @@ const BACKUP_STORES = {
         return have[have.length - 1].name;
       },
       async get(name) {
-        const r = await fetch(urlOf(name), { cache: "no-store" });
+        const r = await netFetch(urlOf(name), { cache: "no-store" });
         if (r.status === 404) return null;
         if (!r.ok) throw await httpError("Your server", r);
         return r.text();
       },
       async put(name, text) {
-        const r = await fetch(urlOf(name), { method: "PUT", headers: { "Content-Type": "application/json" }, body: text });
+        const r = await netFetch(urlOf(name), { method: "PUT", headers: { "Content-Type": "application/json" }, body: text });
         if (!r.ok) throw await httpError("Your server", r);
       }
     };
@@ -769,7 +786,7 @@ chrome.storage.onChanged.addListener((ch, area) => {
     if (history.length > max) await chrome.storage.local.set({ history: history.slice(0, max) });
   });
   if (a.skipDuplicateTabs !== b.skipDuplicateTabs || a.skipNewTabs !== b.skipNewTabs) scheduleSave();
-  if (!a.syncSettings && b.syncSettings && AUTO_SYNC_METHODS.includes(b.syncMethod)) enqueue(() => multiSyncNow());   // pick up the synced settings now
+  if (!a.syncSettings && b.syncSettings && AUTO_SYNC_METHODS.includes(b.syncMethod)) multiSyncNow();   // pick up the synced settings now
 });
 
 // ======================= Sync with your Chrome profile =======================
@@ -800,6 +817,10 @@ async function syncNow() {
   if (s.syncMethod !== "chrome" || !chrome.storage.sync) return null;
   const paused = await syncPausedReason();
   if (paused) return { ok: false, error: paused };
+  if (!(await mergeChromeSyncCopy()) && await chromeCopyArriving()) {
+    chrome.alarms.create("sync-push", { delayInMinutes: 1 });
+    return { ok: false, error: "The copy from your other computer is still arriving. It syncs in a minute." };
+  }
   const { workflows = {}, looseTabs = [], tombstones = {}, pinnedTabs = null } =
     await chrome.storage.local.get(["workflows", "looseTabs", "tombstones", "pinnedTabs"]);
   const device = await getDeviceId();
@@ -880,6 +901,17 @@ async function pullCopy(remote, mode) {
   }
   await restoreState(workflows, looseTabs);
   return Object.keys(remote.workflows || {}).length;
+}
+
+// Another computer's copy that isn't merged here yet must not be overwritten. If its pieces haven't all arrived after
+// 10 minutes they won't (that computer stopped halfway): then this browser's copy replaces it.
+async function chromeCopyArriving() {
+  const { sync_meta: meta } = await chrome.storage.sync.get("sync_meta");
+  const { chromeSyncMergedAt = 0, chromeSyncWait: w } = await chrome.storage.local.get(["chromeSyncMergedAt", "chromeSyncWait"]);
+  if (!meta || meta.device === await getDeviceId() || (meta.at || 0) <= chromeSyncMergedAt) return false;
+  if (w && w.at === meta.at) return Date.now() - w.since < 10 * 60e3;
+  await chrome.storage.local.set({ chromeSyncWait: { at: meta.at, since: Date.now() } });
+  return true;
 }
 
 // Push changes to sync about a minute after they happen (Chrome limits how often sync may be written).
@@ -1090,6 +1122,9 @@ async function mergeRemote(remote) {
     if (scCanon(loose) !== scCanon(looseTabs)) update.looseTabs = loose;
     if (scCanon(tomb) !== scCanon(tombstones)) update.tombstones = tomb;
     if (activeWorkflowId && !merged[activeWorkflowId]) update.activeWorkflowId = null;
+    // Windows of a workflow deleted in another browser are in no workflow now.
+    const map = await getOpenWindows(), lost = Object.keys(map).filter(k => map[k] !== NO_WF && !merged[map[k]]);
+    if (lost.length) { for (const k of lost) map[k] = NO_WF; update.openWindows = map; }
     if (Object.keys(update).length) {
       syncApplying = true;
       try { await chrome.storage.local.set(update); } finally { setTimeout(() => { syncApplying = false; }, 200); }
@@ -1164,7 +1199,7 @@ const SYNC_PROVIDERS = {
       let id = cfg.gistId;
       if (!id) {   // another browser may have created the sync gist already: look for it
         for (let page = 1; page <= 5 && !id; page++) {
-          const r = await fetch(`${GH_API}/gists?per_page=100&page=${page}`, { headers: ghHeaders(cfg), cache: "no-store" });
+          const r = await netFetch(`${GH_API}/gists?per_page=100&page=${page}`, { headers: ghHeaders(cfg), cache: "no-store" });
           if (!r.ok) throw await httpError("GitHub", r);
           const list = await r.json();
           const hit = list.find(g => g.files && g.files[SYNC_FILE]);
@@ -1174,21 +1209,21 @@ const SYNC_PROVIDERS = {
         if (id) await saveSyncConfig({ gistId: id });
       }
       if (!id) return null;
-      const r = await fetch(`${GH_API}/gists/${id}`, { headers: ghHeaders(cfg), cache: "no-store" });
+      const r = await netFetch(`${GH_API}/gists/${id}`, { headers: ghHeaders(cfg), cache: "no-store" });
       if (r.status === 404) { await saveSyncConfig({ gistId: null }); return null; }
       if (!r.ok) throw await httpError("GitHub", r);
       const f = (await r.json()).files[SYNC_FILE];
       if (!f) return null;
-      return f.truncated ? (await fetch(f.raw_url, { cache: "no-store" })).text() : f.content;
+      return f.truncated ? (await netFetch(f.raw_url, { cache: "no-store" })).text() : f.content;
     },
     async put(cfg, text) {
       const gistId = await decryptSecret((await getSyncConfig()).gistIdEnc);
       const body = { files: { [SYNC_FILE]: { content: text } } };
       if (gistId) {
-        const r = await fetch(`${GH_API}/gists/${gistId}`, { method: "PATCH", headers: ghHeaders(cfg), body: JSON.stringify(body) });
+        const r = await netFetch(`${GH_API}/gists/${gistId}`, { method: "PATCH", headers: ghHeaders(cfg), body: JSON.stringify(body) });
         if (!r.ok) throw await httpError("GitHub", r);
       } else {
-        const r = await fetch(`${GH_API}/gists`, { method: "POST", headers: ghHeaders(cfg),
+        const r = await netFetch(`${GH_API}/gists`, { method: "POST", headers: ghHeaders(cfg),
           body: JSON.stringify({ description: "Tab Workflows sync (encrypted)", public: false, ...body }) });
         if (!r.ok) throw await httpError("GitHub", r);
         await saveSyncConfig({ gistId: (await r.json()).id });
@@ -1202,13 +1237,13 @@ const SYNC_PROVIDERS = {
       return `${cfg.serverUrl.replace(/\/+$/, "")}/v1/${cfg.syncId}`;
     },
     async get(cfg) {
-      const r = await fetch(await this.url(cfg), { cache: "no-store" });
+      const r = await netFetch(await this.url(cfg), { cache: "no-store" });
       if (r.status === 404) return null;
       if (!r.ok) throw await httpError("Your server", r);
       return r.text();
     },
     async put(cfg, text) {
-      const r = await fetch(await this.url(cfg), { method: "PUT", headers: { "Content-Type": "application/json" }, body: text });
+      const r = await netFetch(await this.url(cfg), { method: "PUT", headers: { "Content-Type": "application/json" }, body: text });
       if (!r.ok) throw await httpError("Your server", r);
     }
   },
@@ -1227,7 +1262,14 @@ const SYNC_PROVIDERS = {
 // One sync run for gist / server / webdav. `force`: skip the download and overwrite the synced copy
 // with this browser's workflows (used after changing the passphrase).
 // `passphrase`: only passed right after you typed it (to read a file an older version wrote, once).
-async function multiSyncNow({ force = false, passphrase = "" } = {}) {
+// Only the merge runs in the queue: saving and switching never wait for the server. One sync at a time.
+let syncLane = Promise.resolve();
+function multiSyncNow(opts) {
+  const run = syncLane.then(() => multiSync(opts));
+  syncLane = run.catch(() => {});
+  return run;
+}
+async function multiSync({ force = false, passphrase = "" } = {}) {
   const s = await getSettings();
   const method = s.syncMethod;
   if (!AUTO_SYNC_METHODS.includes(method)) return null;
@@ -1240,7 +1282,11 @@ async function multiSyncNow({ force = false, passphrase = "" } = {}) {
   try {
     const text = force ? null : await provider.get(cfg);
     const remote = text ? await openSyncStored(text, cfg, passphrase) : null;
-    const payload = force ? await buildSyncPayload() : await mergeRemote(remote);
+    const payload = await enqueue(async () => {
+      const wait = await syncPausedReason();               // you switched profile meanwhile
+      if (wait || (await getSettings()).syncMethod !== method) throw new Error(wait || "Sync was changed meanwhile.");
+      return force ? buildSyncPayload() : mergeRemote(remote);
+    });
     let uploaded = false;
     if (force || !remote || !sameSyncContent(remote, payload)) {
       await provider.put(cfg, await sealSyncStored(payload, cfg));
@@ -1273,7 +1319,7 @@ chrome.storage.onChanged.addListener(async (ch, area) => {
   }
 });
 chrome.alarms.onAlarm.addListener(a => {
-  if (a.name === "msync" || a.name === "msync-soon") enqueue(() => multiSyncNow());
+  if (a.name === "msync" || a.name === "msync-soon") multiSyncNow();
 });
 
 // ======================= Dividers =======================
@@ -1318,11 +1364,11 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
     setTimeout(() => chrome.tabs.get(tabId).then(sleepDivider, () => {}), 400);
   }
 });
-// Leaving a divider puts it back to sleep.
+// Leaving a divider puts it back to sleep, a moment later: it still saves the name you were typing.
 chrome.tabs.onActivated.addListener(async ({ windowId }) => {
   await settingsReady;
   if (settings.dividerSleep === false) return;
-  chrome.tabs.query({ windowId, discarded: false }).then(tabs => tabs.forEach(sleepDivider), () => {});
+  setTimeout(() => chrome.tabs.query({ windowId, discarded: false }).then(tabs => tabs.forEach(sleepDivider), () => {}), 500);
 });
 
 // Add a divider before tab `idx` of window `win` (at the end when idx is missing).

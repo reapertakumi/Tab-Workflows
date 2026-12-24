@@ -3,12 +3,18 @@
 ## 1.0.9
 
 ### Added
-* **New popup.** Compact list (one line per workflow, the open one on top), Tiles (the open workflow as a bright panel, the others as tiles) or Side rail (icons on the left, tabs on the right).
+* **New popup**, in four styles:
+  * Compact list: one line per workflow, the open one on top. This is the default.
+  * Tiles: the open workflow as a bright panel, the others as tiles.
+  * Side rail: icons on the left, tabs on the right.
+  * Search first: opens with the cursor in a search field. Type to find any workflow or tab, choose with the arrow keys and Enter, or press a workflow's number to open it.
 * **Settings → Popup.** Style, width, open workflow first, show its tabs right away, websites, divider button and hidden workflows, with a live preview.
 * **History of a workflow.** ⋯ → History, in the popup and the Session Manager, lists earlier versions by day with the tabs that were removed. "Put back" returns one tab, "Go back" the whole version. Versions are kept for 30 days in this browser: up to 30 for the last 24 hours, then 3 a day. This replaces "Backup copies".
 
 ### Changed
-* **Undo only undoes one change.** In History, any change can be undone on its own; workflows and changes made since then stay. "Restore only this" is gone, as every undo now works that way.
+* **Undo only undoes one change.** In History, any change can be undone on its own; workflows and changes made since then stay. "Restore only this" is gone, as every undo now works that way. "Undo" in a message undoes the change that message is about, also after later changes.
+* Removing or moving ticked tabs of several workflows is one change in History.
+* Syncing no longer holds up saving and switching, and gives up on a server that doesn't answer within 25 seconds.
 * Exported files also contain colour, tags, note and "hidden".
 
 ### Removed
@@ -19,15 +25,27 @@
 * Closing a tab in the popup or Session Manager could close another one when tabs had just changed or a window was closed. Ticked tabs now stay ticked when others close.
 * "Remove duplicates" removed dividers, and pages of web apps such as Gmail's Inbox and Sent.
 * Popup: a Delete question took the keyboard while you typed the name of a new workflow.
+* When the browser started without your last tabs, the start page was saved over the workflow you were in. Now you're in no workflow until you open one.
+* Choosing the workflow you're already in from the command palette closed and reopened all its tabs, and unsaved tabs were lost.
+* If opening a workflow fails before your tabs are closed, you stay in the workflow you were in.
 * "New window" mode: deleting a workflow open in another window, or opening one while your tabs weren't in a workflow, saved those tabs in the wrong workflow. The active workflow is also updated after the extension was idle.
+* "New window" mode: an update of the extension could add a window to a similar workflow, and a workflow deleted in another browser left its window behind, so "Save as new" made an empty workflow.
 * A browser crash while switching can no longer save the wrong tabs in the workflow you were leaving.
 * "Save & open" doesn't open the other workflow if saving failed.
 * Sync: deleted unsorted tabs came back, a change to pinned tabs alone wasn't uploaded, and "Sync layout" left out the canvas positions of Folders and Sites.
+* Chrome sync: a copy from another computer that wasn't merged yet could be overwritten. Shared folder: a deleted unsorted tab came back.
+* Restoring an exported file deleted your unsorted tabs, which such a file doesn't contain.
 * Restoring an exported file as a backup made workflows that couldn't be opened or deleted. Damaged files are now checked first.
 * Export and import lost colour, tags and notes.
 * With autosave off, clicking a tab of the open workflow opened it twice.
 * Reordering tabs could change which tab is in front when you open the workflow.
 * Canvas: "Tidy up" wasn't saved. "Add tab": what you typed disappeared when the board was redrawn.
+* Editing or removing a label could change another tab when tabs had moved.
+* "Remove duplicates" lost labels and could change which tab is in front.
+* Pinned tabs brought back from the trash or the history went to the end or lost their pin.
+* Closing a tab group with autosave off added a change to History, and undoing it doubled the tabs.
+* The name of a divider was lost if you left its tab within half a second.
+* "Backup saved" was shown even when the backup failed. The popup now also says when something didn't work.
 * The divider shortcut was shown wrongly, the ✓ on the toolbar icon could stay, pressing Ctrl+K twice quickly could leave a second palette, and messages said "Deleted" or "Added" when it had failed.
 
 ## 1.0.8
