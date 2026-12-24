@@ -262,7 +262,7 @@ body[data-popup="rail"]:has(.rail) .sheet { margin: 12px; }
 .item { position: relative; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); }
 .item.now, .item.moving { border-color: var(--primary); }
 .item.elsewhere { border-style: dashed; border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
-.item[data-color]::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 4px; border-radius: 12px 0 0 12px; background: var(--wf-color); pointer-events: none; }
+.item[data-color]::before { content: ""; position: absolute; inset: 0; border-radius: 11px; background: linear-gradient(90deg, var(--wf-color) 4px, transparent 4px); pointer-events: none; }
 .item-head { display: flex; align-items: center; gap: 10px; padding: 10px 10px 6px; }
 .item .tile { width: 36px; height: 36px; border-radius: 9px; background: var(--tile); color: inherit; }
 .item.now .tile { background: var(--primary); color: var(--primary-fg); }
